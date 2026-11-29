@@ -44,6 +44,19 @@ it('prepares each product price and stock without recreating products or creatin
   expect(JSON.parse(String(price[1].body))).toMatchObject({ price: 18990, list_price: 18990, currency: 'BRL', normalizer: 100 })
   expect(calls.some(([url]) => url.includes('/samples/orders'))).toBe(false)
 })
+it('keeps preparing the catalog when a product price or stock already exists from an earlier run', async () => {
+  const { db } = database()
+  const request = vi.fn(async (input: string | URL | Request, init?: RequestInit) =>
+    init?.method === 'POST' && String(input).endsWith('-001') ? json({ message: 'Price cannot be saved because it already exists' }, 409) : json({}, 202))
+  const result = await seedMagaluSandbox(db, 'catalog', request)
+  expect(result).toMatchObject({ state: 'catalog_submitted' })
+  expect(result.prepared).toEqual(SANDBOX_CATALOG.map(product => product.sku))
+})
+it('still stops the catalog on a conflict while creating a product', async () => {
+  const { db } = database()
+  const request = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => init?.method === 'POST' ? json({}, 409) : json({}, 404))
+  await expect(seedMagaluSandbox(db, 'catalog', request)).rejects.toThrow('Magalu')
+})
 it('creates one fake order and requests approval without copying buyer information', async () => {
   const { db } = database()
   const request = vi.fn().mockResolvedValueOnce(json({ id: 'order', code: 'test-code', deliveries: [{ id: 'delivery' }], customer: { email: 'private@example.test' } }, 201))
@@ -115,7 +128,7 @@ it('stops after two consecutive creation failures without repeating any order', 
   const { db } = database()
   const request = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => json({ message: 'private-refresh rejected' }, 422))
   const result = await seedMagaluSandbox(db, 'orders', request, undefined, { count: 10, random: () => 0.1, pause: async () => {} })
-  expect(result).toMatchObject({ created: 0, stoppedAfterFailures: true })
+  expect(result).toMatchObject({ created: 0, stoppedAfterFailures: true, lastFailure: { providerStatus: 422 } })
   expect(request).toHaveBeenCalledTimes(2)
   expect(JSON.stringify(result)).not.toContain('private-refresh')
 })

@@ -37,13 +37,15 @@ export async function seedMagaluSandbox(db: PrismaClient, action: 'catalog' | 'o
   if (magaluTenant(tokens.accessToken) !== account.externalId) throw new SeedError('A autorização não corresponde à conta de sandbox.')
   const secrets = [tokens.accessToken, tokens.refreshToken, account.externalId, context.sellerId, process.env.MAGALU_CLIENT_SECRET ?? '', process.env.TOKEN_ENCRYPTION_KEY ?? '']
   const channel = { id: MAGALU_SANDBOX_CHANNEL }
-  async function call(method: 'GET' | 'POST' | 'PUT', path: string, body?: object, allowMissing = false) {
+  async function call(method: 'GET' | 'POST' | 'PUT', path: string, body?: object, allowMissing = false, allowConflict = false) {
     // This utility has no production fallback and never retries writes.
     const response = await request(`https://api-sandbox.magalu.com${path}`, { method, redirect: 'error',
       headers: { ...magaluRequestHeaders(tokens.accessToken, context), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20000) })
     const payload = await response.json().catch(() => null)
     if (response.status === 404 && allowMissing) return { missing: true, status: response.status, payload }
+    // Price and stock writes answer 409 when the SKU was already prepared by an earlier run.
+    if (response.status === 409 && allowConflict) return { missing: false, status: response.status, payload }
     if (!response.ok) throw new SeedError('A Magalu não concluiu a operação de teste.', {
       ...magaluDiagnostic(response, action === 'catalog' ? 'sandbox.catalog' : 'sandbox.order', payload), providerMessage: magaluDiagnosticMessage(payload, secrets),
     })
@@ -73,8 +75,8 @@ export async function seedMagaluSandbox(db: PrismaClient, action: 'catalog' | 'o
         submitted.push(product.sku)
         continue
       }
-      await call('POST', `/seller/v1/portfolios/prices/${product.sku}`, { channel, currency: 'BRL', normalizer: 100, list_price: product.price, price: product.price })
-      await call('POST', `/seller/v1/portfolios/stocks/${product.sku}`, { channel, quantity: 100, type: 'AVAILABLE' })
+      await call('POST', `/seller/v1/portfolios/prices/${product.sku}`, { channel, currency: 'BRL', normalizer: 100, list_price: product.price, price: product.price }, false, true)
+      await call('POST', `/seller/v1/portfolios/stocks/${product.sku}`, { channel, quantity: 100, type: 'AVAILABLE' }, false, true)
       prepared.push(product.sku)
     }
     return submitted.length
@@ -89,6 +91,7 @@ export async function seedMagaluSandbox(db: PrismaClient, action: 'catalog' | 'o
     const pick = <T,>(items: readonly (readonly [T, number])[]) => { let left = roll() * items.reduce((sum, [, weight]) => sum + weight, 0); for (const [value, weight] of items) if ((left -= weight) < 0) return value; return items[items.length - 1][0] }
     const orders: { code?: string; sku: string; quantity: number; payment: string; outcome: 'approved' | 'cancelled' | 'pending' | 'approval_failed' | 'cancel_failed' }[] = []
     let failures = 0
+    let lastFailure: object | undefined
     for (let index = 0; index < count && failures < 2; index++) {
       if (index) await pause(1500)
       const product = SANDBOX_CATALOG[Math.floor(roll() * SANDBOX_CATALOG.length)]
@@ -96,7 +99,7 @@ export async function seedMagaluSandbox(db: PrismaClient, action: 'catalog' | 'o
       const payment = pick(PAYMENTS)
       let created
       try { created = await call('POST', '/v1/samples/orders', { channel, deliveries: [{ items: [{ info: { sku: product.sku }, quantity }] }], payments: [{ method: payment }] }) }
-      catch (error) { if (!(error instanceof SeedError)) throw error; failures++; continue } // never retried: a repeat could duplicate an order
+      catch (error) { if (!(error instanceof SeedError)) throw error; failures++; lastFailure = error.diagnostic; continue } // never retried: a repeat could duplicate an order
       failures = 0
       const payload = created.payload?.order ?? created.payload?.data ?? created.payload
       const result = z.object({ code: z.string().min(1).max(128), deliveries: z.array(z.object({ id: z.string().min(1).max(128) })).min(1) }).safeParse(payload)
@@ -112,7 +115,7 @@ export async function seedMagaluSandbox(db: PrismaClient, action: 'catalog' | 'o
     }
     const total = (outcome: string) => orders.filter(order => order.outcome === outcome).length
     return { state: 'orders_created', requested: count, created: orders.length, approved: total('approved'), cancelled: total('cancelled'), pending: total('pending') + total('approval_failed') + total('cancel_failed'),
-      stoppedAfterFailures: failures >= 2, orders,
+      stoppedAfterFailures: failures >= 2, orders, ...(failures >= 2 ? { lastFailure } : {}),
       message: failures >= 2 ? 'A Magalu recusou duas criações seguidas; a geração foi interrompida sem repetir pedidos. Confira se --catalog já preparou preço e estoque.' : 'Pedidos fictícios criados. A rotina automática do OmniMark importará os dados.' }
   }
 

@@ -122,6 +122,15 @@ it('refreshes and saves rotated credentials before the API call, imports atomica
   expect(JSON.stringify(db.order.upsert.mock.calls)).not.toContain('private')
   expect(db.marketplaceAccount.updateMany.mock.calls[0][0].data.lastFullSyncAt).toBeInstanceOf(Date)
 })
+it('renews a token that would expire before the next 5-minute sync, so it never sits expired between runs', async () => {
+  const { db, account } = database()
+  account.credentials.expiresAt = new Date(Date.now() + 5 * 60_000)
+  const request = vi.fn().mockResolvedValueOnce(response({ access_token: jwt(), refresh_token: 'rotated', token_type: 'Bearer', expires_in: 7200, scope: MAGALU_SCOPES.join(' ') }))
+    .mockImplementation(async () => response(page([])))
+  await syncMagaluAccount(db, 'account', request, { lease: 'lease' })
+  expect(request.mock.calls[0][0]).toBe('https://id.magalu.com/oauth/token')
+  expect(db.marketplaceCredential.updateMany.mock.calls[0][0].data.expiresAt.getTime()).toBeGreaterThan(Date.now() + 3600_000)
+})
 it('uses incremental queries after the initial history and preserves coverage', async () => {
   const { db, account } = database()
   account.lastFullSyncAt = new Date(); account.syncTo = new Date(Date.now() - 300000); account.syncFrom = new Date('2025-10-21T00:00:00Z')

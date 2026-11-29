@@ -133,7 +133,8 @@ export async function syncMagaluAccount(db: PrismaClient, accountId: string, req
     if (!saved.count) throw new SyncError(409, 'A autorização Magalu foi alterada durante a sincronização.')
     credentialCipher = cipher
   }
-  if (account.credentials.expiresAt.getTime() <= Date.now() + 30000) await refresh()
+  // Renew ahead of the 5-minute sync interval so the stored token never sits expired between runs.
+  if (account.credentials.expiresAt.getTime() <= Date.now() + 7 * 60_000) await refresh()
   if (magaluTenant(tokens.accessToken) !== account.externalId) throw new SyncError(409, 'A autorização Magalu não corresponde à loja.', true)
   async function get(path: string): Promise<unknown> {
     let refreshed = false

@@ -12,7 +12,7 @@
         "build": "npm run build -w @omnimark/web && npm run build -w @omnimark/api",
         "db:generate": "npm run db:generate -w @omnimark/api",
         "db:migrate": "npm run db:migrate -w @omnimark/api",
-        "test": "npm run test -w @omnimark/web && npm run test -w @omnimark/api -- --run"
+        "test": "npm run test -w @omnimark/web && npm run test -w @omnimark/api -- --run && node --test \"scripts/*.test.mjs\""
     },
     "overrides": {
         "@prisma/config": {

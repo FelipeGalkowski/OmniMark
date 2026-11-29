@@ -195,7 +195,15 @@ Para criar o catálogo, execute no Terminal do aplicativo de stage no Coolify:
 node /app/apps/api/dist/magalu-sandbox-seed.js --catalog
 ```
 
-Se a resposta for `product_submitted`, aguarde o processamento da Magalu e repita `--catalog`. Quando retornar `catalog_submitted`, o preço de R$ 99,90 e o estoque de 100 unidades foram enviados. Aguarde o processamento antes de criar um pedido:
+O catálogo fictício tem oito produtos (`OMNIMARK-SANDBOX-001` a `-008`, de R$ 39,90 a R$ 219,90). Se a resposta for `product_submitted`, aguarde o processamento da Magalu e repita `--catalog`; cada execução envia os produtos que faltam e, para os que já existem, preço e estoque de 100 unidades. Quando retornar `catalog_submitted`, todos estão preparados.
+
+Para simular vendas, crie pedidos em lote (1 a 20 por execução):
+
+```sh
+node /app/apps/api/dist/magalu-sandbox-seed.js --orders 10
+```
+
+Cada pedido sorteia produto, quantidade (1 a 3) e pagamento (`pix`, `credit_card` ou `bank_slip`). Cerca de 80% são aprovados, 10% cancelados e 10% ficam pendentes. Os pedidos recebem a data da criação, então execute lotes em dias diferentes para formar um histórico. Uma criação recusada nunca é repetida; após duas recusas seguidas, a execução para. Para um único pedido de R$ 99,90, ainda é possível usar:
 
 ```sh
 node /app/apps/api/dist/magalu-sandbox-seed.js --order
@@ -239,9 +247,30 @@ Produção deve ter configuração própria antes de sua publicação.
 
 A tag só carrega após aceitar Analytics. A opção “Preferências de cookies”
 permite recusar depois, removendo os cookies criados pelo app e recarregando.
-São enviados `page_view` com telas fixas, `login`, `demo_start` e
-`marketplace_connect_start` com o marketplace. URLs reais, buscas, identificadores
-de usuários/empresas e dados de pedidos não são parâmetros desses eventos.
+São enviados `page_view` com telas fixas, `login`, `demo_start`, `sign_up`,
+`email_verified`, `company_create`, `marketplace_connect_start`,
+`marketplace_connected`, `marketplace_connect_failed`, `account_disconnect` e
+`filter_change`, apenas com categorias fixas (marketplace, etapa, tela, filtro).
+URLs reais, buscas, identificadores de usuários/empresas e dados de pedidos não
+são parâmetros desses eventos.
+
+### Uso simulado (TCC)
+
+`scripts/simulate-analytics.mjs` gera visitas simuladas para a propriedade de
+stage pelo Measurement Protocol: entrada, cadastro, confirmação, empresa,
+conexão de marketplace (com falhas), filtros e retornos de visitantes. Todo
+evento leva `data_origin=simulacao`, para que os dados simulados possam ser
+filtrados e descritos como tais no trabalho. O script só envia para o stage.
+
+1. Em Administrador → Fluxos de dados → fluxo web → Chaves secretas da API do
+   Measurement Protocol, crie uma chave. Não a grave no repositório.
+2. Confira os eventos sem registrar nada: `node scripts/simulate-analytics.mjs --validate`.
+3. Envie: defina `GA_API_SECRET` no terminal e execute
+   `node scripts/simulate-analytics.mjs --new 8 --returning 5`.
+
+O GA aceita eventos de até 72 horas atrás (`--days 1` a `3`). Para histórico e
+retenção, rode uma vez por dia: os visitantes ficam em
+`.runtime/ga-simulation-visitors.json` (local) e voltam nas próximas execuções.
 
 No fluxo Web do GA4, desative a **Medição otimizada**: a aplicação controla
 os eventos explicitamente para evitar duplicatas e coleta automática de

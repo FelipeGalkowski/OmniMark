@@ -46,9 +46,9 @@ export default function App() {
   const [oauthReturn] = useState(() => {
     const params = new URLSearchParams(window.location.hash.slice(1))
     const candidates = [
-      { provider: 'magalu', state: params.get('magalu_state'), label: 'Magalu' },
-      { provider: 'mercadolivre', state: params.get('ml_state'), label: 'Mercado Livre' },
-      { provider: 'shopee', state: params.get('shopee_state'), label: 'Shopee' },
+      { provider: 'magalu' as const, state: params.get('magalu_state'), label: 'Magalu' },
+      { provider: 'mercadolivre' as const, state: params.get('ml_state'), label: 'Mercado Livre' },
+      { provider: 'shopee' as const, state: params.get('shopee_state'), label: 'Shopee' },
     ].filter(item => item.state)
     // Never send an ambiguous callback to any provider.
     return candidates.length === 1 ? { ...candidates[0], state: candidates[0].state! } : null
@@ -65,8 +65,8 @@ export default function App() {
     setConnectionStatus('info')
     setConnectionMessage(`Concluindo conexão com o ${oauthReturn!.label}…`)
     api<{ companyId: string; environment?: 'PRODUCTION' | 'SANDBOX' }>(`/integrations/${oauthReturn!.provider}/complete`, { method: 'POST', body: JSON.stringify({ state: oauthState }) })
-      .then(result => { setCompanyId(result.companyId); setPage('accounts'); setReloadKey(key => key + 1); setConnectionStatus('success'); setConnectionMessage(`Conta conectada ao ${oauthReturn!.label}. A importação será iniciada automaticamente.`) })
-      .catch((failure: Error) => { setConnectionStatus('error'); setConnectionMessage(failure.message) })
+      .then(result => { trackEvent('marketplace_connected', { marketplace: oauthReturn!.provider }); setCompanyId(result.companyId); setPage('accounts'); setReloadKey(key => key + 1); setConnectionStatus('success'); setConnectionMessage(`Conta conectada ao ${oauthReturn!.label}. A importação será iniciada automaticamente.`) })
+      .catch((failure: Error) => { trackEvent('marketplace_connect_failed', { marketplace: oauthReturn!.provider, stage: 'complete' }); setConnectionStatus('error'); setConnectionMessage(failure.message) })
   }, [oauthState, user, loading, companies])
   const isDark = themeMode === 'dark' || (themeMode === 'system' && sysDark)
 
@@ -83,7 +83,8 @@ export default function App() {
     if (resetToken) { setReady(true); return }
     const controller = new AbortController()
     api<{ user: UserRecord }>('/auth/me', { signal: controller.signal })
-      .then(result => setUser({ ...result.user, isDemoUser: false }))
+      // Mark companies as loading in the same render, so no screen (or onboarding page view) appears before they arrive.
+      .then(result => { setUser({ ...result.user, isDemoUser: false }); setLoading(true) })
       .catch((failure: Error) => {
         if (failure.name !== 'AbortError' && !(failure instanceof ApiError && failure.status === 401)) setError(failure.message)
       })
@@ -170,6 +171,7 @@ export default function App() {
   }
   async function addCompany(input: Omit<Company, 'id'>) {
     const company = user?.isDemoUser ? { ...input, id: `demo-${crypto.randomUUID()}` } : await createCompany(input)
+    if (!user?.isDemoUser) trackEvent('company_create', { first_company: companies.length ? 'no' : 'yes' })
     setCompanies(previous => [...previous, company]); setCompanyId(company.id); setPage('overview'); setShowCreate(false)
   }
   async function updateCompany(input: Company) {
@@ -190,7 +192,7 @@ export default function App() {
     {!ready ? <Spinner /> : !user ? <>
       {error && <div className="app-alert" role="alert">{error}</div>}
       {authNotice && <div className="app-alert app-alert--success" role="status">{authNotice}</div>}
-      {authScreen === 'signup' ? <SignupPage onVerify={openVerification} onBack={backToLogin} /> : authScreen === 'verify' ? <VerifyEmailPage email={verificationEmail} onBack={backToLogin} onVerified={() => { setAuthNotice('E-mail confirmado. Entre com sua senha para continuar.'); setAuthScreen('login') }} /> : authScreen === 'forgot' ? <ForgotPage token={resetToken} onBack={backToLogin} /> : <LoginPage onLogin={handleLogin} onVerify={openVerification} onSignup={() => { setAuthNotice(''); setAuthScreen('signup') }} onForgot={() => { setAuthNotice(''); setAuthScreen('forgot') }} />}
+      {authScreen === 'signup' ? <SignupPage onVerify={openVerification} onBack={backToLogin} /> : authScreen === 'verify' ? <VerifyEmailPage email={verificationEmail} onBack={backToLogin} onVerified={() => { trackEvent('email_verified'); setAuthNotice('E-mail confirmado. Entre com sua senha para continuar.'); setAuthScreen('login') }} /> : authScreen === 'forgot' ? <ForgotPage token={resetToken} onBack={backToLogin} /> : <LoginPage onLogin={handleLogin} onVerify={openVerification} onSignup={() => { setAuthNotice(''); setAuthScreen('signup') }} onForgot={() => { setAuthNotice(''); setAuthScreen('forgot') }} />}
     </> : <AuthContext.Provider value={{ user, updateUser }}>
       <div className="app-shell">
         <header className="app-header">

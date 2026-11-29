@@ -1,6 +1,7 @@
 import { Icon } from './Icon'
 import { useState } from "react"
 import { api } from "./api"
+import { trackEvent } from "./analytics"
 import AuthLayout, { FormField, inputStyle, PasswordInput, submitBtn, linkStyle } from "./AuthLayout"
 
 interface Props {
@@ -47,6 +48,7 @@ export default function SignupPage({ onVerify, onBack }: Props) {
     setLoading(true); setErrors({})
     try {
       const result = await api<{ verificationRequired: true; email: string }>('/auth/register', { method: 'POST', body: JSON.stringify({ name: name.trim(), email: email.trim(), password: pw }) })
+      trackEvent('sign_up', { method: 'email' })
       onVerify(result.email)
     } catch (error) { setErrors({ form: (error as Error).message }) }
     finally { setLoading(false) }

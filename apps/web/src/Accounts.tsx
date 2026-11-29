@@ -44,6 +44,7 @@ export default function AccountsPage({ companyId, accounts, setAccounts, canEdit
     try {
       if (!demo) await api(`/companies/${companyId}/accounts/${target.id}`, { method: 'DELETE' })
       setAccounts(previous => previous.filter(account => account.id !== target.id))
+      if (!demo) trackEvent('account_disconnect', { marketplace: target.marketplace })
       setDisconnectTarget(null)
       onDisconnected?.(target.id)
     } catch (error) {
@@ -298,9 +299,12 @@ function ConnectModal({ onClose, onConnect, demo, companyId }: { companyId: stri
     try {
       if (selMkt !== 'mercadolivre' && selMkt !== 'magalu' && selMkt !== 'shopee') return
       const result = await api<{ url: string }>(`/companies/${companyId}/integrations/${selMkt}/authorize`, { method: "POST", body: "{}" })
-      trackEvent('marketplace_connect_start', selMkt)
+      trackEvent('marketplace_connect_start', { marketplace: selMkt })
       window.location.assign(result.url)
-    } catch (failure) { setError((failure as Error).message); setBusy(false) }
+    } catch (failure) {
+      if (selMkt === 'mercadolivre' || selMkt === 'magalu' || selMkt === 'shopee') trackEvent('marketplace_connect_failed', { marketplace: selMkt, stage: 'authorize' })
+      setError((failure as Error).message); setBusy(false)
+    }
   }
 
   function handleChoose(id: MarketplaceId) {

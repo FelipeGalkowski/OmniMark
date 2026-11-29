@@ -1,6 +1,7 @@
 import { Icon, type IconName } from './Icon'
 import { useState, useMemo } from "react"
 import { useAuth } from "./auth"
+import { trackEvent } from "./analytics"
 import {
   PieChart, Pie, Cell, LineChart, Line,
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
@@ -56,12 +57,15 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
   const effectiveMarkets = selMarkets.filter(id => availableMarkets.some(m => m.id === id))
 
   function toggleMarket(id: MarketplaceId) {
+    trackEvent('filter_change', { screen: 'overview', filter: 'marketplace' })
     setSelMarkets(p => p.includes(id) ? (p.length > 1 ? p.filter(x => x !== id) : p) : [...p, id])
   }
   function toggleAccount(id: string) {
+    trackEvent('filter_change', { screen: 'overview', filter: 'account' })
     setSelAccounts(p => (p ?? allAccountIds).includes(id) ? (p ?? allAccountIds).filter(x => x !== id) : [...(p ?? allAccountIds), id])
   }
   function clearFilters() {
+    trackEvent('filter_change', { screen: 'overview', filter: 'clear' })
     setDateRange(defaults)
     setSelMarkets(MARKETPLACES.map(m => m.id))
     setSelAccounts(null)
@@ -156,7 +160,7 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
 
       <div style={{ background:"var(--sf)", border:"1px solid var(--bd)", borderRadius:12, padding:"14px 18px", display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}>
         <span style={{ fontSize:12, color:"var(--t3)", fontWeight:600 }}>Filtros:</span>
-        <DateRangePicker value={dateRange} onChange={setDateRange} />
+        <DateRangePicker value={dateRange} onChange={value => { trackEvent('filter_change', { screen: 'overview', filter: 'date_range' }); setDateRange(value) }} />
         <MarketplaceDropdown selected={effectiveMarkets} onToggle={toggleMarket} available={availableMarkets.map(m => m.id)} />
         <AccountDropdown accounts={companyAccounts} selected={effectiveAccounts} onToggle={toggleAccount} />
         <div style={{ flex:1 }} />

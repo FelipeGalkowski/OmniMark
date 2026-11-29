@@ -1,6 +1,7 @@
 import { Icon } from './Icon'
 import { useState, useMemo } from "react"
 import { useAuth } from "./auth"
+import { trackEvent, type AnalyticsEvents } from "./analytics"
 import { orderSale, confirmedRefunds } from './kpis'
 import Dialog from './Dialog'
 import {
@@ -41,11 +42,13 @@ export default function OrdersPage({ companyId, accounts, orders, loading = fals
 
   const effectiveAccounts = (selAccounts ?? allAccountIds).filter(id => allAccountIds.includes(id))
 
-  function toggleMarket(id: MarketplaceId)  { setSelMarkets(p => p.includes(id) ? (p.length>1?p.filter(x=>x!==id):p) : [...p,id]); setPage(1) }
-  function toggleAccount(id: string)         { setSelAccounts(p => (p ?? allAccountIds).includes(id) ? (p ?? allAccountIds).filter(x=>x!==id) : [...(p ?? allAccountIds),id]); setPage(1) }
-  function toggleStatus(s: OrderStatus)      { setSelStatuses(p => p.includes(s) ? p.filter(x=>x!==s) : [...p,s]); setPage(1) }
+  const filterUsed = (filter: AnalyticsEvents['filter_change']['filter']) => trackEvent('filter_change', { screen: 'orders', filter })
+  function toggleMarket(id: MarketplaceId)  { filterUsed('marketplace'); setSelMarkets(p => p.includes(id) ? (p.length>1?p.filter(x=>x!==id):p) : [...p,id]); setPage(1) }
+  function toggleAccount(id: string)         { filterUsed('account'); setSelAccounts(p => (p ?? allAccountIds).includes(id) ? (p ?? allAccountIds).filter(x=>x!==id) : [...(p ?? allAccountIds),id]); setPage(1) }
+  function toggleStatus(s: OrderStatus)      { filterUsed('status'); setSelStatuses(p => p.includes(s) ? p.filter(x=>x!==s) : [...p,s]); setPage(1) }
 
   function clearFilters() {
+    filterUsed('clear')
     setDateRange(defaults)
     setSelMarkets(MARKETPLACES.map(m => m.id))
     setSelAccounts(null)
@@ -82,12 +85,13 @@ export default function OrdersPage({ companyId, accounts, orders, loading = fals
             aria-label="Buscar por número do pedido"
             value={search}
             onChange={e => { setSearch(e.target.value); setPage(1) }}
+            onBlur={e => { if (e.target.value.trim()) filterUsed('search') }}
             placeholder="Buscar por nº do pedido…"
             style={{ padding:"7px 12px 7px 32px", borderRadius:8, border:"1.5px solid var(--bd)", fontSize:13, color:"var(--t1)", background:"var(--inp)", fontFamily:"'DM Sans',sans-serif", outline:"none", width:200 }}
           />
           <Icon name="search" style={{ position:"absolute", left:10, top:"50%", transform:"translateY(-50%)", pointerEvents:"none", color:"var(--t3)" }} />
         </div>
-        <DateRangePicker value={dateRange} onChange={v => { setDateRange(v); setPage(1) }} />
+        <DateRangePicker value={dateRange} onChange={v => { filterUsed('date_range'); setDateRange(v); setPage(1) }} />
         <MarketplaceDropdown selected={selMarkets} onToggle={toggleMarket} />
         <AccountDropdown accounts={companyAccounts} selected={effectiveAccounts} onToggle={toggleAccount} />
         <StatusDropdown selected={selStatuses} onToggle={toggleStatus} />

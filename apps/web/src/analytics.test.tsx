@@ -20,7 +20,7 @@ it('loads once, measures current screen on acceptance and never includes the rea
   const analytics = await import('./analytics')
   analytics.trackScreen('login')
   analytics.setAnalyticsConsent('granted')
-  analytics.trackScreen('login'); analytics.trackScreen('accounts'); analytics.trackEvent('marketplace_connect_start', 'shopee')
+  analytics.trackScreen('login'); analytics.trackScreen('accounts'); analytics.trackEvent('marketplace_connect_start', { marketplace: 'shopee' })
   expect(document.querySelectorAll('#omnimark-google-analytics')).toHaveLength(1)
   const commands = window.dataLayer!.map(item => Array.from(item as ArrayLike<unknown>))
   expect(commands.filter(item => item[1] === 'page_view')).toHaveLength(2)

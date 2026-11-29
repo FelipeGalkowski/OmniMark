@@ -13,10 +13,13 @@ class TestUserError extends Error {
 const created = z.object({ id: z.coerce.number().int().positive(), nickname: z.string().min(1).max(100), password: z.string().min(1).max(200),
   site_status: z.string().max(40).optional(), email: z.string().max(200).optional() })
 
-export async function createMercadoLivreTestUsers(db: PrismaClient, request: typeof fetch = fetch, pause: (ms: number) => Promise<unknown> = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+export async function createMercadoLivreTestUsers(db: PrismaClient, request: typeof fetch = fetch, pause: (ms: number) => Promise<unknown> = ms => new Promise(resolve => setTimeout(resolve, ms)), nickname?: string) {
   if (process.env.WEB_ORIGIN !== 'https://teste.omnimark.tech') throw new TestUserError('A criação de usuários de teste do Mercado Livre só roda no stage.')
-  const accounts = await db.marketplaceAccount.findMany({ where: { marketplace: 'MERCADO_LIVRE', environment: 'PRODUCTION', status: 'CONNECTED', NOT: { label: { startsWith: 'TEST' } } }, include: { credentials: true }, take: 2 })
-  if (accounts.length !== 1) throw new TestUserError('Conecte exatamente uma conta real do Mercado Livre no stage antes de criar usuários de teste.')
+  if (nickname !== undefined && !/^[A-Za-z0-9._-]{1,100}$/.test(nickname)) throw new TestUserError('Apelido inválido.')
+  // Stage is shared by every registered user, so the owner account is chosen by nickname when more than one is connected.
+  const accounts = await db.marketplaceAccount.findMany({ where: { marketplace: 'MERCADO_LIVRE', environment: 'PRODUCTION', status: 'CONNECTED', NOT: { label: { startsWith: 'TEST' } }, ...(nickname ? { label: nickname } : {}) }, include: { credentials: true }, take: 10 })
+  if (!accounts.length) throw new TestUserError(nickname ? 'Nenhuma conta real do Mercado Livre conectada com esse apelido no stage.' : 'Conecte uma conta real do Mercado Livre no stage antes de criar usuários de teste.')
+  if (accounts.length > 1) throw new TestUserError(`Há ${accounts.length === 10 ? '10 ou mais' : accounts.length} contas reais do Mercado Livre conectadas no stage. Informe o apelido da sua: --users APELIDO.`)
   const account = accounts[0]
   // Never refreshes here: the automatic sync owns token rotation and renews well before expiry.
   if (!account.credentials || account.credentials.expiresAt.getTime() <= Date.now() + 90000) throw new TestUserError('Aguarde a renovação automática da autorização do Mercado Livre e tente novamente.')
@@ -42,10 +45,10 @@ export async function createMercadoLivreTestUsers(db: PrismaClient, request: typ
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv[2] !== '--users') { console.error('Use --users para criar um vendedor e um comprador de teste.'); process.exitCode = 1 }
+  if (process.argv[2] !== '--users') { console.error('Use --users [APELIDO] para criar um vendedor e um comprador de teste.'); process.exitCode = 1 }
   else {
     const db = new PrismaClient()
-    try { console.log(JSON.stringify(await createMercadoLivreTestUsers(db), null, 2)) }
+    try { console.log(JSON.stringify(await createMercadoLivreTestUsers(db, fetch, undefined, process.argv[3]), null, 2)) }
     catch (error) { console.error(JSON.stringify(error instanceof TestUserError ? { error: error.message, diagnostic: error.diagnostic } : { error: 'Não foi possível concluir a operação. Nenhuma credencial foi exibida.' }, null, 2)); process.exitCode = 1 }
     finally { await db.$disconnect() }
   }

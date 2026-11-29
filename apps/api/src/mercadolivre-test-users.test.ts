@@ -25,6 +25,19 @@ it('ignores already connected test accounts when picking the real owner', async 
   await createMercadoLivreTestUsers(db, request, noPause)
   expect(db.marketplaceAccount.findMany.mock.calls[0][0].where).toMatchObject({ NOT: { label: { startsWith: 'TEST' } }, status: 'CONNECTED' })
 })
+it('asks for the nickname when several real accounts are connected on the shared stage', async () => {
+  const db = database(), request = vi.fn()
+  const [account] = await db.marketplaceAccount.findMany()
+  db.marketplaceAccount.findMany.mockResolvedValueOnce([account, { ...account, label: 'OTHERSELLER' }])
+  await expect(createMercadoLivreTestUsers(db, request, noPause)).rejects.toThrow('--users APELIDO')
+  expect(request).not.toHaveBeenCalled()
+})
+it('selects the owner account by nickname and rejects malformed nicknames', async () => {
+  const db = database(), request = vi.fn(async () => json(user(1), 201))
+  await createMercadoLivreTestUsers(db, request, noPause, 'GALKOWSKIFE')
+  expect(db.marketplaceAccount.findMany.mock.calls[0][0].where).toMatchObject({ label: 'GALKOWSKIFE' })
+  await expect(createMercadoLivreTestUsers(db, request, noPause, 'x" OR 1=1')).rejects.toThrow('Apelido')
+})
 it('creates one seller and one buyer for Brazil with the owner authorization', async () => {
   let id = 0
   const request = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => json(user(++id), 201))

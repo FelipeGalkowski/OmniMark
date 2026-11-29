@@ -226,10 +226,10 @@ Fontes: [visão geral do sandbox](https://developers.magalu.com/docs/apis/sandbo
 O Mercado Livre não tem sandbox. Os testes usam usuários de teste, que ficam em produção, só negociam entre si e expiram após um período sem uso. Cada conta real cria no máximo 10. No stage, com a conta real do Mercado Livre conectada, rode no Terminal do Coolify:
 
 ```bash
-node /app/apps/api/dist/mercadolivre-test-users.js --users
+node /app/apps/api/dist/mercadolivre-test-users.js --users SEU_APELIDO
 ```
 
-O comando cria um vendedor e um comprador de teste (site MLB) usando a autorização já armazenada, sem renová-la e sem repetir criações. A saída mostra apelido e senha apenas no terminal: guarde-os, pois o Mercado Livre não permite recuperá-los, e não os compartilhe. Depois, em uma janela anônima, entre como o vendedor e publique um anúncio de teste; entre como o comprador e compre-o com um cartão de teste do Mercado Pago; por fim, conecte o vendedor no OmniMark, também em janela anônima, para que a autorização seja do usuário de teste e não da conta real. A rotina automática importa os pedidos.
+Como o stage é compartilhado, informe o apelido da sua conta real quando houver mais de uma conectada. O comando cria um vendedor e um comprador de teste (site MLB) usando a autorização já armazenada, sem renová-la e sem repetir criações. A saída mostra apelido e senha apenas no terminal: guarde-os, pois o Mercado Livre não permite recuperá-los, e não os compartilhe. Depois, em uma janela anônima, entre como o vendedor e publique um anúncio de teste; entre como o comprador e compre-o com um cartão de teste do Mercado Pago; por fim, conecte o vendedor no OmniMark, também em janela anônima, para que a autorização seja do usuário de teste e não da conta real. A rotina automática importa os pedidos.
 
 Fontes: [realização de testes](https://developers.mercadolivre.com.br/pt_br/realizacao-de-testes) e [criação de usuário de teste](https://developers.mercadolivre.com.br/en_us/start-testing).
 

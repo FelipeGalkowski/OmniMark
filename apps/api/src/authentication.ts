@@ -14,9 +14,13 @@ const verificationResponse = (email: string) => ({ verificationRequired: true, e
 const requestResponse = { message: 'Se houver uma conta elegível para este e-mail, enviaremos as instruções. Confira também a pasta de spam.', resendAfter: 60 }
 const limits = (max = 5) => ({ rateLimit: { max, timeWindow: '1 minute' } })
 class InvalidChallenge extends Error {}
+// Unknown e-mails still pay for one Argon2 verification, so response time does not reveal registration.
+let decoyHash: Promise<string> | undefined
+const decoy = () => (decoyHash ??= argon2.hash(randomBytes(32).toString('hex')))
 
 export function registerAuthentication(app: FastifyInstance, db: PrismaClient, options: { origin: string; cookieName: string; secure: boolean }) {
   const { origin, cookieName, secure } = options
+  decoy().catch(() => { decoyHash = undefined })
   const trustedOrigin = async (req: any, reply: FastifyReply) => {
     reply.header('Cache-Control', 'no-store')
     if (req.headers.origin !== origin) return reply.code(403).send({ error: 'Origem não permitida.' })
@@ -65,7 +69,8 @@ export function registerAuthentication(app: FastifyInstance, db: PrismaClient, o
   app.post('/auth/login', { preHandler: trustedOrigin, config: limits() }, async (req, reply) => {
     const input = credentials.parse(req.body)
     const user = await db.user.findUnique({ where: { email: input.email } })
-    if (!user || !(await argon2.verify(user.passwordHash, input.password))) return reply.code(401).send({ error: 'Credenciais inválidas' })
+    const valid = await argon2.verify(user?.passwordHash ?? await decoy(), input.password)
+    if (!user || !valid) return reply.code(401).send({ error: 'Credenciais inválidas' })
     if (!user.emailVerifiedAt) {
       if (!mailReady(reply)) return
       if (await claimEmailThrottle(db, user.email, 'VERIFY_EMAIL')) await db.$transaction(tx => queueChallenge(tx, user, 'VERIFY_EMAIL'))

@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { createHash, createHmac, hkdfSync, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import type { Prisma, PrismaClient, EmailPurpose } from '@prisma/client'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
@@ -36,7 +36,13 @@ export function emailConfiguration() {
   if (issues.length) throw new EmailConfigurationError(issues)
   return { apiKey: apiKey!, from: from!, origin: origin!, crypt: crypt! }
 }
-export const verificationHash = (userId: string, challengeId: string, code: string) => createHmac('sha256', process.env.TOKEN_ENCRYPTION_KEY ?? '').update(`verify:${userId}:${challengeId}:${code}`).digest('hex')
+// Separate subkey: the AES-GCM token key is never used directly as an HMAC key, and a missing key fails closed.
+function verificationKey() {
+  const key = process.env.TOKEN_ENCRYPTION_KEY ?? ''
+  if (!/^[a-f0-9]{64}$/i.test(key)) throw new Error('TOKEN_ENCRYPTION_KEY deve conter 64 caracteres hexadecimais.')
+  return Buffer.from(hkdfSync('sha256', Buffer.from(key, 'hex'), Buffer.alloc(0), 'omnimark:email-verification:v1', 32))
+}
+export const verificationHash = (userId: string, challengeId: string, code: string) => createHmac('sha256', verificationKey()).update(`verify:${userId}:${challengeId}:${code}`).digest('hex')
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 export function emailDocument(title: string, message: string, action: string, text: string, unsolicited = true) {
   const footer = unsolicited ? 'Se você não solicitou esta mensagem, ignore-a.' : 'Se você não reconhece esta alteração, recupere o acesso e entre em contato com o responsável pelo projeto.'
@@ -121,6 +127,7 @@ export function registerEmailWorker(app: FastifyInstance, db: PrismaClient) {
         await db.emailChallenge.deleteMany({ where: { expiresAt: { lt: new Date() } } })
         await db.emailDelivery.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 7 * 86400_000) } } })
         await db.emailThrottle.deleteMany({ where: { nextAllowedAt: { lt: new Date(Date.now() - 86400_000) } } })
+        await db.session.deleteMany({ where: { expiresAt: { lt: new Date() } } })
         cleanupAt = Date.now() + 3600_000
       }
       await processEmailQueue(db, fetch, status => app.log.warn({ providerStatus: status }, 'ACCOUNT_EMAIL_SEND_FAILED'))

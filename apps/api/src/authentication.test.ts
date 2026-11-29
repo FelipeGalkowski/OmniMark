@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
@@ -6,7 +6,7 @@ import rateLimit from '@fastify/rate-limit'
 import argon2 from 'argon2'
 import { z } from 'zod'
 import { registerAuthentication } from './authentication.js'
-import { digest, emailConfiguration, processEmailQueue } from './account-email.js'
+import { digest, emailConfiguration, processEmailQueue, verificationHash } from './account-email.js'
 
 const origin = 'https://stage.example.test'
 const email = 'owner@example.test'
@@ -272,4 +272,22 @@ it('enforces retry backoff and the final attempt across concurrent workers', asy
   expect(tables.emailDelivery[0].payloadCipher).toBeNull()
   await processEmailQueue(db, send)
   expect(send).toHaveBeenCalledTimes(1)
+})
+it('verifies a decoy hash for unknown e-mails so login timing does not reveal registration', async () => {
+  const verify = vi.spyOn(argon2, 'verify')
+  try {
+    const response = await post('/auth/login', { email: 'nobody@example.test', password })
+    expect(response.statusCode).toBe(401)
+    expect(verify).toHaveBeenCalledTimes(1)
+    expect(String(verify.mock.calls[0][0])).toMatch(/^\$argon2/)
+  } finally { verify.mockRestore() }
+})
+it('derives the verification subkey and refuses to hash codes without a valid key', () => {
+  const key = 'ab'.repeat(32)
+  const hash = verificationHash('user', 'challenge', '123456')
+  expect(hash).not.toBe(createHmac('sha256', key).update('verify:user:challenge:123456').digest('hex'))
+  for (const value of ['', 'private-invalid-key']) {
+    vi.stubEnv('TOKEN_ENCRYPTION_KEY', value)
+    expect(() => verificationHash('user', 'challenge', '123456')).toThrow()
+  }
 })

@@ -27,6 +27,7 @@ model Session {
   expiresAt DateTime
   createdAt DateTime @default(now())
   @@index([userId])
+  @@index([expiresAt])
 }
 enum EmailPurpose {
   VERIFY_EMAIL

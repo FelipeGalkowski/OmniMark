@@ -17,11 +17,13 @@ import { orderSyncAdapters } from './sync-adapters.js'
 import { createSyncService, registerSyncWorker } from './sync-service.js'
 import { registerAccounts } from './accounts.js'
 import { registerWeb, rewriteApiUrl } from './web.js'
+import { registerOriginGuard } from './origin-guard.js'
 
 const db = new PrismaClient()
 const app = Fastify({ trustProxy: process.env.TRUST_PROXY === 'true', rewriteUrl: req => rewriteApiUrl(req.url ?? '/'), logger: { serializers: { req: req => ({ method: req.method, url: req.url?.split('?')[0] }) } } })
 const origin = process.env.WEB_ORIGIN ?? 'http://localhost:5173'
 await app.register(cors, { origin, credentials: true })
+registerOriginGuard(app, origin)
 await app.register(cookie)
 await app.register(helmet, { contentSecurityPolicy: { directives: {
   styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],

@@ -221,6 +221,18 @@ Para usar uma loja real futuramente, configure `MAGALU_ENVIRONMENT=production` e
 
 Fontes: [visão geral do sandbox](https://developers.magalu.com/docs/apis/sandbox/overview/index.html), [catálogo de teste](https://developers.magalu.com/docs/apis/sandbox/products/), [criação de pedidos fictícios](https://developers.magalu.com/docs/apis/sandbox/orders/createorder/index.html) e [aprovação de pedidos](https://developers.magalu.com/docs/apis/sandbox/orders/orderstatus/index.html).
 
+### Usuários de teste do Mercado Livre
+
+O Mercado Livre não tem sandbox. Os testes usam usuários de teste, que ficam em produção, só negociam entre si e expiram após um período sem uso. Cada conta real cria no máximo 10. No stage, com a conta real do Mercado Livre conectada, rode no Terminal do Coolify:
+
+```bash
+node /app/apps/api/dist/mercadolivre-test-users.js --users
+```
+
+O comando cria um vendedor e um comprador de teste (site MLB) usando a autorização já armazenada, sem renová-la e sem repetir criações. A saída mostra apelido e senha apenas no terminal: guarde-os, pois o Mercado Livre não permite recuperá-los, e não os compartilhe. Depois, em uma janela anônima, entre como o vendedor e publique um anúncio de teste; entre como o comprador e compre-o com um cartão de teste do Mercado Pago; por fim, conecte o vendedor no OmniMark, também em janela anônima, para que a autorização seja do usuário de teste e não da conta real. A rotina automática importa os pedidos.
+
+Fontes: [realização de testes](https://developers.mercadolivre.com.br/pt_br/realizacao-de-testes) e [criação de usuário de teste](https://developers.mercadolivre.com.br/en_us/start-testing).
+
 ## Pendências
 
 A auditoria de dependências ainda aponta avisos na cadeia Prisma/deepmerge-ts e nas ferramentas de testes. A atualização dessas cadeias e a validação correspondente permanecem pendentes antes da liberação de produção.

@@ -161,7 +161,8 @@ export async function syncAccount(db: PrismaClient, accountId: string, request: 
       if (!saved.count) throw new SyncError(409, 'A autorização foi alterada durante a sincronização. Tente novamente.')
       credentialCipher = cipher
     }
-    if (account.credentials.expiresAt.getTime() <= Date.now() + 30000) await refresh()
+    // Renew ahead of the 5-minute sync interval so stage utilities never find an expired token between runs.
+    if (account.credentials.expiresAt.getTime() <= Date.now() + 7 * 60_000) await refresh()
     async function get(path: string): Promise<unknown> {
       let refreshed = false
       for (let attempt = 0; attempt < 3; attempt++) {

@@ -233,6 +233,16 @@ Como o stage é compartilhado, informe o apelido da sua conta real quando houver
 
 Fontes: [realização de testes](https://developers.mercadolivre.com.br/pt_br/realizacao-de-testes) e [criação de usuário de teste](https://developers.mercadolivre.com.br/en_us/start-testing).
 
+### Mercado Livre simulado (stage)
+
+No stage, a criação de usuários de teste foi recusada pelo Mercado Livre (HTTP 403, política de acesso). Para demonstrar o fluxo completo, o stage pode ter uma conta "Mercado Livre · Simulado" (ambiente `SANDBOX`), respondida por uma API simulada em memória (`mercadolivre-simulator.ts`) em vez de `api.mercadolibre.com`. A importação real roda sem alterações: busca paginada, pedidos cancelados, frete, vínculo de envio, devoluções e reembolsos.
+
+```bash
+node /app/apps/api/dist/mercadolivre-simulated-account.js --create SEU_APELIDO
+```
+
+O comando cria a conta simulada na empresa da conta real informada. Os pedidos são fictícios e determinísticos: cerca de 120 dias de histórico, de 2 a 7 por dia, com produtos, horários, frete grátis ou pago, cancelamentos, pagamentos pendentes e devoluções. A situação evolui com o tempo (pago, enviado, entregue) e novos pedidos surgem ao longo do dia. O simulador só atende contas `SANDBOX` com `WEB_ORIGIN=https://teste.omnimark.tech`; conexões reais sempre criam contas `PRODUCTION`. Para removê-la, desconecte a conta na tela Contas.
+
 ## Pendências
 
 A auditoria de dependências ainda aponta avisos na cadeia Prisma/deepmerge-ts e nas ferramentas de testes. A atualização dessas cadeias e a validação correspondente permanecem pendentes antes da liberação de produção.

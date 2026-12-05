@@ -2,7 +2,8 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { SyncError } from './order-sync.js'
 import type { SyncExecution } from './sync-contract.js'
-import { emptyOperations, saveOrder } from './order-store.js'
+import { emptyOperations, saveOrder, type OrderOperations } from './order-store.js'
+const AWAITING_DISPATCH = new Set(['READY_TO_SHIP', 'PROCESSED', 'INVOICE_PENDING'])
 import { shopeeConfiguration, shopeeSignedUrl, refreshShopeeCredential, type ShopeeTokens } from './shopee-client.js'
 
 const orderId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/)
@@ -13,7 +14,12 @@ const statusSchema = z.enum(['UNPAID', 'PENDING', 'READY_TO_SHIP', 'PROCESSED', 
 const remoteOrder = z.object({
   order_sn: orderId, region: z.literal('BR'), currency: z.literal('BRL'), order_status: statusSchema,
   create_time: timestamp, update_time: timestamp, pay_time: timestamp.nullish(), total_amount: money.nullish(),
+  // Documented in v2.order.get_order_detail. Optional enrichments: malformed values become unknown.
+  ship_by_date: timestamp.nullish().catch(null), pickup_done_time: timestamp.nullish().catch(null),
+  fulfillment_flag: z.string().max(64).nullish().catch(null),
+  package_list: z.array(z.object({ package_number: z.string().max(64).nullish(), logistics_status: z.string().max(64).nullish() })).nullish().catch(null),
   item_list: z.array(z.object({ item_name: z.string().min(1).max(1000), model_name: z.string().max(1000).optional(),
+    item_id: z.number().int().nonnegative().safe().nullish().catch(null), item_sku: z.string().max(256).nullish().catch(null), model_sku: z.string().max(256).nullish().catch(null),
     model_quantity_purchased: z.number().int().positive().max(1000000), model_discounted_price: money.nullish(),
     promotion_type: z.string().optional(), promotion_list: z.array(z.object({ promotion_type: z.string() })).optional(),
   })).min(1).max(1000),
@@ -29,15 +35,25 @@ export function normalizeShopeeOrder(raw: unknown) {
   // total_amount is the buyer-paid total (including buyer freight/promotions).
   // actual_shipping_fee is a carrier cost; never substitute it for buyer freight.
   const total = order.total_amount == null ? null : cents(order.total_amount) / 100
+  const packages = order.package_list ?? []
   return { id: order.order_sn, marketplace: 'shopee', date: new Date(order.create_time * 1000).toISOString(), status,
     items: order.item_list.map(item => {
       const bundle = item.promotion_type === 'bundle_deal' || item.promotion_list?.some(p => p.promotion_type === 'bundle_deal')
       return { name: item.model_name ? `${item.item_name} · ${item.model_name}` : item.item_name, qty: item.model_quantity_purchased,
-        unitPrice: bundle || item.model_discounted_price == null ? null : cents(item.model_discounted_price) / 100 }
+        unitPrice: bundle || item.model_discounted_price == null ? null : cents(item.model_discounted_price) / 100,
+        sku: item.model_sku || item.item_sku || null, listingId: item.item_id ? String(item.item_id) : null }
     }),
     shipping: 0, shippingKnown: false,
-    // Shopee logistics, deadline and SKU fields await verification against the official documentation.
-    operations: emptyOperations(order.order_status),
+    // Fees live in v2.payment.get_escrow_detail(_batch) and are not read yet: marketplaceFee stays unknown.
+    operations: {
+      ...emptyOperations(order.order_status),
+      shipmentId: packages.length === 1 ? packages[0].package_number ?? null : null,
+      shipmentStatus: packages.length === 1 ? packages[0].logistics_status ?? null : null,
+      logisticType: order.fulfillment_flag ?? null,
+      // ship_by_date is the deadline to ship out the parcel; kept only while the order still awaits dispatch, as for the other channels.
+      shipBy: AWAITING_DISPATCH.has(order.order_status) && order.ship_by_date ? new Date(order.ship_by_date * 1000).toISOString() : null,
+      shippedAt: order.pickup_done_time ? new Date(order.pickup_done_time * 1000).toISOString() : null,
+    } satisfies OrderOperations,
     financials: { orderTotal: total, discount: 0, discountKnown: false, paymentConfirmed,
       refundsKnown: false, returnsKnown: false, refunds: [], returns: [] },
   }
@@ -85,7 +101,7 @@ export async function readShopeeOrders(get: Get, from: Date, to: Date, increment
   for (let offset = 0; offset < allIds.length; offset += 50) {
     const batch = allIds.slice(offset, offset + 50), remaining = new Set(batch)
     const result = detailPage.safeParse(await get('/api/v2/order/get_order_detail', new URLSearchParams({ order_sn_list: batch.join(','),
-      response_optional_fields: 'item_list,pay_time,total_amount', request_order_status_pending: 'true' })))
+      response_optional_fields: 'item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list', request_order_status_pending: 'true' })))
     if (!result.success) throw new SyncError(502, 'A Shopee retornou detalhes de pedidos inválidos.')
     for (const raw of result.data.order_list) {
       const order = normalizeShopeeOrder(raw)

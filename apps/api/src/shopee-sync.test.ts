@@ -22,6 +22,20 @@ it('preserves cents and buyer-paid total without using carrier cost as buyer fre
     financials: { orderTotal: 99.9, paymentConfirmed: true, refundsKnown: false, returnsKnown: false, discountKnown: false } })
   expect(normalized.items[0]).toMatchObject({ qty: 2, unitPrice: 49.95 })
   expect(normalized.operations).toMatchObject({ marketplaceStatus: 'READY_TO_SHIP', shipBy: null, logisticType: null, marketplaceFee: null })
+})
+it('reads documented deadline, fulfillment, package and SKU fields, ignoring malformed or finished values', () => {
+  const documented = { ...order(), ship_by_date: 1792672800, fulfillment_flag: 'fulfilled_by_local_seller', pickup_done_time: 0,
+    package_list: [{ package_number: 'PKG1', logistics_status: 'LOGISTICS_READY' }],
+    item_list: [{ ...order().item_list[0], item_id: 2600144043, item_sku: 'PAI', model_sku: 'FILHO' }] }
+  const normalized = normalizeShopeeOrder(documented)
+  expect(normalized.operations).toMatchObject({ shipmentId: 'PKG1', shipmentStatus: 'LOGISTICS_READY', logisticType: 'fulfilled_by_local_seller',
+    shipBy: '2026-10-22T12:40:00.000Z', shippedAt: null, marketplaceFee: null })
+  expect(normalized.items[0]).toMatchObject({ sku: 'FILHO', listingId: '2600144043' })
+  expect(normalizeShopeeOrder({ ...documented, item_list: [{ ...documented.item_list[0], model_sku: '' }] }).items[0].sku).toBe('PAI')
+  const shipped = normalizeShopeeOrder({ ...documented, order_status: 'SHIPPED', pickup_done_time: 1792700000 })
+  expect(shipped.operations).toMatchObject({ shipBy: null, shippedAt: new Date(1792700000 * 1000).toISOString() })
+  const malformed = normalizeShopeeOrder({ ...order(), ship_by_date: 'soon', package_list: 'x', fulfillment_flag: 7 })
+  expect(malformed.operations).toMatchObject({ shipBy: null, shipmentId: null, logisticType: null })
   expect(JSON.stringify(normalized)).not.toMatch(/private|actual_shipping_fee|buyer_cpf/)
   expect(normalizeShopeeOrder({ ...order(), order_status: 'COMPLETED' }).status).toBe('delivered')
   expect(normalizeShopeeOrder({ ...order(), order_status: 'CANCELLED' }).financials.paymentConfirmed).toBe(true)
@@ -50,7 +64,7 @@ it('reads a year in valid windows, deduplicates boundaries and fetches details i
       listed++; return page(Array.from({ length: 60 }, (_, index) => `SN${index}`))
     }
     const ids = query.get('order_sn_list')!.split(','); expect(ids.length).toBeLessThanOrEqual(50); detailCount++
-    expect(query.get('response_optional_fields')).toBe('item_list,pay_time,total_amount')
+    expect(query.get('response_optional_fields')).toBe('item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list')
     expect(query.toString()).not.toMatch(/buyer|recipient|cpf/)
     return { order_list: ids.map(order) }
   })

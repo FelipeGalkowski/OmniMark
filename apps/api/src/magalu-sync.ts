@@ -13,19 +13,22 @@ export { magaluDiagnostic } from './magalu-diagnostic.js'
 
 const integer = z.number().int().nonnegative().safe()
 const amount = z.object({ currency: z.literal('BRL'), normalizer: z.number().int().positive().safe(), total: integer })
+// freight.shared: "valor de coparticipação do marketplace para a tarifa de frete", in the same normalized units.
+const freightAmount = amount.extend({ shared: integer.nullish().catch(null) })
 const remoteOrder = z.object({
   code: z.string().min(1).max(256),
   purchased_at: z.string().datetime({ offset: true }).nullish(), created_at: z.string().datetime({ offset: true }).nullish(),
   approved_at: z.string().datetime({ offset: true }).nullish(),
   status: z.enum(['new', 'approved', 'cancelled', 'finished']),
   // Optional enrichments from the documented order schema: malformed values become unknown instead of failing the import.
-  amounts: amount.extend({ freight: amount.nullish(), commission: amount.nullish().catch(null) }),
+  amounts: amount.extend({ freight: freightAmount.nullish(), commission: amount.nullish().catch(null) }),
   deliveries: z.array(z.object({
     id: z.string().min(1), seller: z.object({ id: z.string().min(1) }),
     status: z.enum(['new', 'approved', 'invoiced', 'shipped', 'delivered', 'cancelled', 'frozen']),
     shipping: z.object({
       handling_time: z.object({ limit_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => !Number.isNaN(Date.parse(value))) }).nullish().catch(null),
       posting_date: z.string().max(64).refine(value => !Number.isNaN(Date.parse(value))).nullish().catch(null),
+      provider: z.object({ id: z.string().max(128).nullish(), name: z.string().max(256).nullish() }).nullish().catch(null),
     }).nullish().catch(null),
     items: z.array(z.object({
       quantity: z.number().int().positive(), info: z.object({ name: z.string().min(1).max(1000), sku: z.string().max(256).nullish().catch(null) }),
@@ -53,6 +56,7 @@ export function normalizeMagaluOrder(raw: unknown, tenant: string) {
   const limits = pending.map(delivery => delivery.shipping?.handling_time?.limit_date).filter((value): value is string => !!value).sort()
   const postings = active.map(delivery => delivery.shipping?.posting_date ?? null)
   const single = active.length === 1 ? active[0] : null
+  const carriers = new Set(active.map(delivery => delivery.shipping?.provider?.name || delivery.shipping?.provider?.id || null))
   return {
     id: order.code, marketplace: 'magalu', date, status,
     items: order.deliveries.flatMap(delivery => delivery.items.map(item => ({ name: item.info.name, qty: item.quantity, unitPrice: real(item.unit_price.value, item.unit_price.normalizer), sku: item.info.sku ?? null }))),
@@ -63,6 +67,9 @@ export function normalizeMagaluOrder(raw: unknown, tenant: string) {
       shipBy: pending.length && limits.length === pending.length ? new Date(`${limits[0]}T23:59:59.999-03:00`).toISOString() : null,
       shippedAt: postings.length && postings.every(Boolean) ? new Date(Math.max(...postings.map(value => Date.parse(value!)))).toISOString() : null,
       marketplaceFee: order.amounts.commission ? real(order.amounts.commission.total, order.amounts.commission.normalizer) : null,
+      // shipping.provider identifies who delivers, not the logistics mode: kept as the carrier, never as logisticType.
+      carrier: carriers.size === 1 ? [...carriers][0] : null,
+      marketplaceShippingShare: freight && freight.shared != null ? real(freight.shared, freight.normalizer) : null,
     } satisfies OrderOperations,
     // Order total is authoritative and already includes discounts and freight.
     // Returns/refunds require their own reconciliation; absence is not a known zero.

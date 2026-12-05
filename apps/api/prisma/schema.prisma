@@ -191,11 +191,14 @@ model Order {
   shipmentStatus String?
   shipmentSubstatus String?
   logisticType String?
+  carrier String?
   shipBy DateTime?
   shippedAt DateTime?
   buyerShipping Decimal? @db.Decimal(18,2)
   sellerShippingCost Decimal? @db.Decimal(18,2)
   marketplaceFee Decimal? @db.Decimal(18,2)
+  // Provider value as returned (Magalu amounts.freight.shared: marketplace co-participation in the freight fee); not a seller cost.
+  marketplaceShippingShare Decimal? @db.Decimal(18,2)
   @@unique([accountId, externalId])
   @@index([accountId, orderedAt])
   @@index([accountId, status])

@@ -16,7 +16,7 @@ const remoteOrder = z.object({
   create_time: timestamp, update_time: timestamp, pay_time: timestamp.nullish(), total_amount: money.nullish(),
   // Documented in v2.order.get_order_detail. Optional enrichments: malformed values become unknown.
   ship_by_date: timestamp.nullish().catch(null), pickup_done_time: timestamp.nullish().catch(null),
-  fulfillment_flag: z.string().max(64).nullish().catch(null),
+  fulfillment_flag: z.string().max(64).nullish().catch(null), shipping_carrier: z.string().max(256).nullish().catch(null),
   package_list: z.array(z.object({ package_number: z.string().max(64).nullish(), logistics_status: z.string().max(64).nullish() })).nullish().catch(null),
   item_list: z.array(z.object({ item_name: z.string().min(1).max(1000), model_name: z.string().max(1000).optional(),
     item_id: z.number().int().nonnegative().safe().nullish().catch(null), item_sku: z.string().max(256).nullish().catch(null), model_sku: z.string().max(256).nullish().catch(null),
@@ -49,7 +49,7 @@ export function normalizeShopeeOrder(raw: unknown) {
       ...emptyOperations(order.order_status),
       shipmentId: packages.length === 1 ? packages[0].package_number ?? null : null,
       shipmentStatus: packages.length === 1 ? packages[0].logistics_status ?? null : null,
-      logisticType: order.fulfillment_flag ?? null,
+      logisticType: order.fulfillment_flag ?? null, carrier: order.shipping_carrier || null,
       // ship_by_date is the deadline to ship out the parcel; kept only while the order still awaits dispatch, as for the other channels.
       shipBy: AWAITING_DISPATCH.has(order.order_status) && order.ship_by_date ? new Date(order.ship_by_date * 1000).toISOString() : null,
       shippedAt: order.pickup_done_time ? new Date(order.pickup_done_time * 1000).toISOString() : null,
@@ -101,7 +101,7 @@ export async function readShopeeOrders(get: Get, from: Date, to: Date, increment
   for (let offset = 0; offset < allIds.length; offset += 50) {
     const batch = allIds.slice(offset, offset + 50), remaining = new Set(batch)
     const result = detailPage.safeParse(await get('/api/v2/order/get_order_detail', new URLSearchParams({ order_sn_list: batch.join(','),
-      response_optional_fields: 'item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list', request_order_status_pending: 'true' })))
+      response_optional_fields: 'item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list,shipping_carrier', request_order_status_pending: 'true' })))
     if (!result.success) throw new SyncError(502, 'A Shopee retornou detalhes de pedidos inválidos.')
     for (const raw of result.data.order_list) {
       const order = normalizeShopeeOrder(raw)

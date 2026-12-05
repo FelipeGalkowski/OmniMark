@@ -7,17 +7,19 @@ export type OrderOperations = {
   shipmentStatus: string | null
   shipmentSubstatus: string | null
   logisticType: string | null
+  carrier: string | null
   shipBy: string | null
   shippedAt: string | null
   sellerShippingCost: number | null
   marketplaceFee: number | null
+  marketplaceShippingShare: number | null
 }
 export type StoredItem = { name: string; qty: number; unitPrice: number | null; sku?: string | null; listingId?: string | null; saleFee?: number | null }
 type StoredOrder = { status: string; date: string; shipping: number; shippingKnown?: boolean; items: StoredItem[]; operations: OrderOperations }
 
 export function emptyOperations(marketplaceStatus: string | null = null): OrderOperations {
-  return { marketplaceStatus, shipmentId: null, shipmentStatus: null, shipmentSubstatus: null, logisticType: null,
-    shipBy: null, shippedAt: null, sellerShippingCost: null, marketplaceFee: null }
+  return { marketplaceStatus, shipmentId: null, shipmentStatus: null, shipmentSubstatus: null, logisticType: null, carrier: null,
+    shipBy: null, shippedAt: null, sellerShippingCost: null, marketplaceFee: null, marketplaceShippingShare: null }
 }
 
 export function orderColumns(order: StoredOrder, grossAmount: number | null) {
@@ -25,7 +27,7 @@ export function orderColumns(order: StoredOrder, grossAmount: number | null) {
   return {
     status: order.status, currency: 'BRL', orderedAt: new Date(order.date), grossAmount, snapshot: order as unknown as Prisma.InputJsonValue,
     marketplaceStatus: o.marketplaceStatus, shipmentId: o.shipmentId, shipmentStatus: o.shipmentStatus, shipmentSubstatus: o.shipmentSubstatus,
-    logisticType: o.logisticType, shipBy: o.shipBy ? new Date(o.shipBy) : null, shippedAt: o.shippedAt ? new Date(o.shippedAt) : null,
+    logisticType: o.logisticType, carrier: o.carrier, marketplaceShippingShare: o.marketplaceShippingShare, shipBy: o.shipBy ? new Date(o.shipBy) : null, shippedAt: o.shippedAt ? new Date(o.shippedAt) : null,
     buyerShipping: order.shippingKnown === false ? null : order.shipping,
     sellerShippingCost: o.sellerShippingCost, marketplaceFee: o.marketplaceFee,
   }

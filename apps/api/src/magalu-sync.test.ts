@@ -43,11 +43,14 @@ it('normalizes documented Magalu amounts, avoids counting freight twice and excl
 it('reads documented commission, handling deadline, posting date and SKU without failing on malformed extras', () => {
   const documented = order()
   Object.assign(documented.amounts, { commission: { currency: 'BRL', normalizer: 100, total: 2350, type: 'fixed' } })
-  Object.assign(documented.deliveries[0], { shipping: { handling_time: { limit_date: '2026-10-22', precision: 'day', value: 2, workday: true } } })
+  Object.assign(documented.amounts.freight, { shared: 333 })
+  Object.assign(documented.deliveries[0], { shipping: { handling_time: { limit_date: '2026-10-22', precision: 'day', value: 2, workday: true },
+    provider: { id: 'integra', name: 'Entrega pelo parceiro', description: 'Entrega pelo parceiro' } } })
   Object.assign(documented.deliveries[0].items[0].info, { sku: 'SKU-9' })
   const normalized = normalizeMagaluOrder(documented, tenant)
   expect(normalized.operations).toMatchObject({ marketplaceStatus: 'approved', shipmentId: 'delivery', shipmentStatus: 'approved',
-    shipBy: '2026-10-23T02:59:59.999Z', shippedAt: null, marketplaceFee: 23.5 })
+    shipBy: '2026-10-23T02:59:59.999Z', shippedAt: null, marketplaceFee: 23.5, carrier: 'Entrega pelo parceiro', logisticType: null, marketplaceShippingShare: 3.33 })
+  expect(normalized.shipping).toBe(10)
   expect(normalized.items[0]).toMatchObject({ sku: 'SKU-9' })
   const shipped = order(); shipped.deliveries[0].status = 'shipped'
   Object.assign(shipped.deliveries[0], { shipping: { handling_time: { limit_date: '2026-10-22' }, posting_date: '2026-10-21T18:00:00Z' } })
@@ -55,7 +58,10 @@ it('reads documented commission, handling deadline, posting date and SKU without
   const malformed = order()
   Object.assign(malformed.amounts, { commission: { currency: 'USD', total: 'x' } })
   Object.assign(malformed.deliveries[0], { shipping: { handling_time: { limit_date: '2026-13-45' }, posting_date: 'yesterday' } })
-  expect(normalizeMagaluOrder(malformed, tenant).operations).toMatchObject({ shipBy: null, shippedAt: null, marketplaceFee: null })
+  Object.assign(malformed.amounts.freight, { shared: -5 })
+  Object.assign((malformed.deliveries[0] as any).shipping, { provider: 'x' })
+  expect(normalizeMagaluOrder(malformed, tenant).operations).toMatchObject({ shipBy: null, shippedAt: null, marketplaceFee: null, carrier: null, marketplaceShippingShare: null })
+  expect(normalizeMagaluOrder(order(), tenant).operations).toMatchObject({ carrier: null, marketplaceShippingShare: null })
 })
 it('rejects other shops, unsupported statuses, invalid currency and invalid normalizers', () => {
   const other = order(); other.deliveries[0].seller.id = 'GENPUB.other'

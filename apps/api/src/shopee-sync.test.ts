@@ -24,11 +24,11 @@ it('preserves cents and buyer-paid total without using carrier cost as buyer fre
   expect(normalized.operations).toMatchObject({ marketplaceStatus: 'READY_TO_SHIP', shipBy: null, logisticType: null, marketplaceFee: null })
 })
 it('reads documented deadline, fulfillment, package and SKU fields, ignoring malformed or finished values', () => {
-  const documented = { ...order(), ship_by_date: 1792672800, fulfillment_flag: 'fulfilled_by_local_seller', pickup_done_time: 0,
+  const documented = { ...order(), ship_by_date: 1792672800, fulfillment_flag: 'fulfilled_by_local_seller', pickup_done_time: 0, shipping_carrier: 'Shopee Xpress',
     package_list: [{ package_number: 'PKG1', logistics_status: 'LOGISTICS_READY' }],
     item_list: [{ ...order().item_list[0], item_id: 2600144043, item_sku: 'PAI', model_sku: 'FILHO' }] }
   const normalized = normalizeShopeeOrder(documented)
-  expect(normalized.operations).toMatchObject({ shipmentId: 'PKG1', shipmentStatus: 'LOGISTICS_READY', logisticType: 'fulfilled_by_local_seller',
+  expect(normalized.operations).toMatchObject({ shipmentId: 'PKG1', shipmentStatus: 'LOGISTICS_READY', logisticType: 'fulfilled_by_local_seller', carrier: 'Shopee Xpress',
     shipBy: '2026-10-22T12:40:00.000Z', shippedAt: null, marketplaceFee: null })
   expect(normalized.items[0]).toMatchObject({ sku: 'FILHO', listingId: '2600144043' })
   expect(normalizeShopeeOrder({ ...documented, item_list: [{ ...documented.item_list[0], model_sku: '' }] }).items[0].sku).toBe('PAI')
@@ -64,7 +64,7 @@ it('reads a year in valid windows, deduplicates boundaries and fetches details i
       listed++; return page(Array.from({ length: 60 }, (_, index) => `SN${index}`))
     }
     const ids = query.get('order_sn_list')!.split(','); expect(ids.length).toBeLessThanOrEqual(50); detailCount++
-    expect(query.get('response_optional_fields')).toBe('item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list')
+    expect(query.get('response_optional_fields')).toBe('item_list,pay_time,total_amount,fulfillment_flag,pickup_done_time,package_list,shipping_carrier')
     expect(query.toString()).not.toMatch(/buyer|recipient|cpf/)
     return { order_list: ids.map(order) }
   })

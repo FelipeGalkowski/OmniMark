@@ -5,13 +5,13 @@ import { z } from 'zod'
 import { vault } from './mercadolivre.js'
 import type { SyncExecution } from './sync-contract.js'
 import { activeMarketplaceAccounts } from './magalu-environment.js'
-import { emptyOperations, saveOrder, type OrderOperations } from './order-store.js'
+import { emptyOperations, saveOrders, storedSnapshots, type OrderOperations } from './order-store.js'
 
 const identifier = z.union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)]).transform(String)
 const money = z.number().finite().nonnegative()
 const orderSchema = z.object({
   id: identifier, seller: z.object({ id: identifier }), currency_id: z.literal('BRL'),
-  date_created: z.string().datetime({ offset: true }), status: z.string(), total_amount: money,
+  date_created: z.string().datetime({ offset: true }), last_updated: z.string().max(64).nullish().catch(null), status: z.string(), total_amount: money,
   order_items: z.array(z.object({
     item: z.object({ title: z.string(), id: z.string().max(64).nullish().catch(null), seller_sku: z.string().max(256).nullish().catch(null) }),
     quantity: z.number().int().positive(), unit_price: money, sale_fee: money.nullish().catch(null),
@@ -46,7 +46,7 @@ export function providerFailureDetail(payload: unknown, secrets: string[]): stri
     .replace(/[\r\n\t]/g, ' ').slice(0, 600) || 'Resposta sem detalhe de erro legível.'
 }
 
-export type ShipmentInfo = { status?: string; substatus?: string | null; logisticType?: string | null; shipBy?: string | null; sellerCost?: number | null }
+export type ShipmentInfo = { status?: string; substatus?: string | null; logisticType?: string | null; shipBy?: string | null; shippedAt?: string | null; sellerCost?: number | null }
 export function normalizeOrder(raw: unknown, sellerId: string, shipping: number | null, shipment: ShipmentInfo = {}) {
   const order = orderSchema.parse(raw)
   if (order.seller.id !== sellerId) throw new SyncError(502, 'A API retornou um pedido de outro vendedor.')
@@ -55,16 +55,16 @@ export function normalizeOrder(raw: unknown, sellerId: string, shipping: number 
   const approved = payments.filter(p => !!p.date_approved || ['approved', 'refunded', 'charged_back'].includes(p.status))
   const paymentConfirmed = approved.length > 0
   const refundsKnown = approved.every(p => p.transaction_amount_refunded !== undefined && p.transaction_amount_refunded !== null && p.status !== 'charged_back')
-  const status = order.status === 'cancelled' ? 'cancelled' : shipmentStatus === 'delivered' ? 'delivered' : ['shipped', 'out_for_delivery'].includes(shipmentStatus ?? '') ? 'shipped' : paymentConfirmed ? 'paid' : 'pending'
+  const status = orderStatus(order.status === 'cancelled', shipmentStatus, paymentConfirmed)
   return {
-    id: order.id, marketplace: 'mercadolivre', date: order.date_created, status,
+    id: order.id, marketplace: 'mercadolivre', date: order.date_created, status, sourceUpdatedAt: order.last_updated ?? null,
     items: order.order_items.map(i => ({ name: i.item.title, qty: i.quantity, unitPrice: i.unit_price, sku: i.item.seller_sku ?? null, listingId: i.item.id ?? null, saleFee: i.sale_fee ?? null })),
     shipping: shipping ?? 0,
     shippingKnown: shipping !== null,
     operations: {
       ...emptyOperations(order.status),
       shipmentId: order.shipping?.id ?? null, shipmentStatus: shipmentStatus ?? null, shipmentSubstatus: shipment.substatus ?? null,
-      logisticType: shipment.logisticType ?? null, shipBy: shipment.shipBy ?? null, sellerShippingCost: shipment.sellerCost ?? null,
+      logisticType: shipment.logisticType ?? null, shipBy: shipment.shipBy ?? null, shippedAt: shipment.shippedAt ?? null, sellerShippingCost: shipment.sellerCost ?? null,
     } satisfies OrderOperations,
     financials: {
       paymentConfirmed, discount: 0, productsTotal: order.total_amount,
@@ -89,6 +89,71 @@ export async function readShipBy(get: (path: string) => Promise<unknown>, shipme
     if (error instanceof SyncError && error.reconnect) throw error
     return null
   }
+}
+
+// The seller has handed the package over: shipped onwards, or picked up / dropped off while still ready_to_ship
+// (the docs' cross docking tracking table shows "A caminho" as ready_to_ship + picked_up).
+const HANDED_OVER = new Set(['picked_up', 'dropped_off'])
+const dispatched = (status: string, substatus?: string | null) => ['shipped', 'delivered', 'not_delivered'].includes(status) || HANDED_OVER.has(substatus ?? '')
+// /shipments/{id}/history lists status/substatus changes with dates; the earliest hand-over is the shipping date.
+export async function readShippedAt(get: (path: string) => Promise<unknown>, shipmentId: string) {
+  try {
+    const history = z.array(z.object({ status: z.string(), substatus: z.string().nullish(), date: z.string().datetime({ offset: true }) })).parse(await get(`/shipments/${shipmentId}/history`))
+    const dates = history.filter(entry => dispatched(entry.status, entry.substatus)).map(entry => Date.parse(entry.date))
+    return dates.length ? new Date(Math.min(...dates)).toISOString() : null
+  } catch (error) {
+    if (error instanceof SyncError && error.reconnect) throw error
+    return null
+  }
+}
+
+type ShipmentState = ShipmentInfo & { status: string }
+// Reads what changes along the shipment's life. Costs and linked orders are read separately, once per refresh of the order.
+async function readShipmentState(get: (path: string) => Promise<unknown>, shipmentId: string, knownShippedAt?: string | null): Promise<ShipmentState> {
+  const detail = shipmentSchema.parse(await get(`/shipments/${shipmentId}`))
+  const logisticType = detail.logistic?.type ?? null
+  return {
+    status: detail.status, substatus: detail.substatus ?? null, logisticType,
+    shipBy: await readShipBy(get, shipmentId, detail.status, logisticType),
+    shippedAt: knownShippedAt ?? (dispatched(detail.status, detail.substatus) ? await readShippedAt(get, shipmentId) : null),
+  }
+}
+
+const orderStatus = (cancelled: boolean, shipmentStatus: string | null | undefined, paymentConfirmed: boolean) =>
+  cancelled ? 'cancelled' : shipmentStatus === 'delivered' ? 'delivered' : ['shipped', 'out_for_delivery'].includes(shipmentStatus ?? '') ? 'shipped' : paymentConfirmed ? 'paid' : 'pending'
+
+// Previously stored snapshot, read loosely: anything unexpected means "refresh from the API".
+const storedSchema = z.object({
+  id: z.string(), status: z.string(), date: z.string(), items: z.array(z.any()), shipping: z.number(), shippingKnown: z.boolean().optional(),
+  sourceUpdatedAt: z.string().nullish(),
+  operations: z.object({ shipmentId: z.string().nullish(), shipmentStatus: z.string().nullish(), shipmentSubstatus: z.string().nullish(), logisticType: z.string().nullish(),
+    shipBy: z.string().nullish(), shippedAt: z.string().nullish(), sellerShippingCost: z.number().nullish() }).passthrough(),
+  financials: z.object({ paymentConfirmed: z.boolean(), productsTotal: z.number(), returnsKnown: z.boolean().optional(),
+    returns: z.array(z.object({ id: z.string(), status: z.enum(['requested', 'in_progress', 'completed', 'cancelled']) })) }).passthrough(),
+}).passthrough()
+type StoredMlOrder = z.infer<typeof storedSchema>
+const parseStored = (value: unknown) => { const parsed = storedSchema.safeParse(value); return parsed.success ? parsed.data : undefined }
+
+const FINAL_SHIPMENT = new Set(['delivered', 'not_delivered', 'cancelled'])
+const OPEN_SHIPMENT = ['pending', 'handling', 'ready_to_ship', 'shipped']
+export const SETTLED_AFTER_DAYS = 60
+const OPEN_REFRESH_LIMIT = 100
+// A stored order is reused on full reconciliations when the API reports no change, its shipment and returns
+// are final and complete, and it is older than the window in which returns usually open.
+export function reusable(stored: StoredMlOrder | undefined, lastUpdated: string | null | undefined, now: number): boolean {
+  if (!stored || !lastUpdated || stored.sourceUpdatedAt !== lastUpdated) return false
+  if (stored.shippingKnown === false || stored.financials.returnsKnown !== true) return false
+  if (!stored.financials.returns.every(item => item.status === 'completed' || item.status === 'cancelled')) return false
+  if (stored.operations.shipmentId && !FINAL_SHIPMENT.has(stored.operations.shipmentStatus ?? '')) return false
+  return Date.parse(stored.date) < now - SETTLED_AFTER_DAYS * 86400_000
+}
+const storedShipment = (stored: StoredMlOrder): ShipmentInfo => ({ status: stored.operations.shipmentStatus ?? undefined, substatus: stored.operations.shipmentSubstatus,
+  logisticType: stored.operations.logisticType, shipBy: stored.operations.shipBy, shippedAt: stored.operations.shippedAt, sellerCost: stored.operations.sellerShippingCost })
+// Applies a new shipment state to a stored order without re-reading the order itself.
+export function withShipment(stored: StoredMlOrder, state: ShipmentState) {
+  return { ...stored, status: orderStatus(stored.status === 'cancelled', state.status, stored.financials.paymentConfirmed),
+    operations: { ...emptyOperations(), ...(stored.operations as Partial<OrderOperations>), shipmentStatus: state.status, shipmentSubstatus: state.substatus ?? null,
+      logisticType: state.logisticType ?? null, shipBy: state.shipBy ?? null, shippedAt: state.shippedAt ?? null } as OrderOperations }
 }
 
 export async function readReturns(get: (path: string) => Promise<unknown>, orderId: string, sellerId: string): Promise<OrderReturn[]> {
@@ -228,24 +293,33 @@ export async function syncAccount(db: PrismaClient, accountId: string, request: 
     const fullSync = !account.lastFullSyncAt || !account.syncTo || Date.now() - account.lastFullSyncAt.getTime() >= 86400_000
     const from = fullSync ? historyStart : new Date(Math.max(historyStart.getTime(), account.syncTo!.getTime() - 15 * 60_000))
     const remote = await readAllOrders(get, account.externalId, from, to, fullSync ? 'date_created' : 'date_last_updated')
+    const now = Date.now()
+    const stored = await storedSnapshots(db, accountId, remote.map(order => order.id))
     const shipmentCache = new Map<string, { cost: number | null; sellerCost: number | null; info: ShipmentInfo; orderIds: string[] }>()
-    const normalized: ReturnType<typeof normalizeOrder>[] = []
-    let incomplete = 0
+    const normalized: { id: string; status: string; date: string; shipping: number; shippingKnown?: boolean; items: any[]; operations: OrderOperations; financials: { productsTotal: number } }[] = []
+    let incomplete = 0, reused = 0
     for (const order of remote) {
+      const before = parseStored(stored.get(order.id))
+      // Settled orders reported unchanged keep their stored shipment and returns: no extra calls per order.
+      if (before && reusable(before, order.last_updated, now)) {
+        const snapshot = normalizeOrder(order, account.externalId, before.shippingKnown === false ? null : before.shipping, storedShipment(before))
+        snapshot.financials.returns = before.financials.returns; snapshot.financials.returnsKnown = true
+        if (!snapshot.financials.refundsKnown) incomplete++
+        normalized.push(snapshot); reused++
+        continue
+      }
       let shipping: number | null = null
       let shipment: ShipmentInfo = {}
       const shipmentId = order.shipping?.id
       if (shipmentId) {
         if (!shipmentCache.has(shipmentId)) {
           try {
-            const detail = shipmentSchema.parse(await get(`/shipments/${shipmentId}`))
+            const state = await readShipmentState(get, shipmentId, before?.operations.shipmentId === shipmentId ? before.operations.shippedAt : null)
             const costs = costsSchema.parse(await get(`/shipments/${shipmentId}/costs`))
             const linked = z.array(z.object({ order_id: identifier })).parse(await get(`/shipments/${shipmentId}/orders`))
-            const logisticType = detail.logistic?.type ?? null
             shipmentCache.set(shipmentId, {
               cost: costs.receiver.cost, sellerCost: costs.senders?.find(sender => sender.user_id === account.externalId)?.cost ?? null,
-              info: { status: detail.status, substatus: detail.substatus ?? null, logisticType, shipBy: await readShipBy(get, shipmentId, detail.status, logisticType) },
-              orderIds: [...new Set(linked.map(i => i.order_id))],
+              info: state, orderIds: [...new Set(linked.map(i => i.order_id))],
             })
           } catch (error) {
             if (error instanceof SyncError && error.reconnect) throw error
@@ -268,13 +342,35 @@ export async function syncAccount(db: PrismaClient, accountId: string, request: 
       if (!snapshot.shippingKnown || !snapshot.financials.refundsKnown || !snapshot.financials.returnsKnown) incomplete++
       normalized.push(snapshot)
     }
+    // Between full reconciliations, shipment changes may not touch the order's own timestamp: re-read the most
+    // urgent open shipments that this run did not list (status, deadline and hand-over only; costs are kept).
+    let refreshed = 0
+    if (!fullSync) {
+      const listed = new Set(remote.map(order => order.id))
+      const open = await db.order.findMany({ where: { accountId, shipmentStatus: { in: OPEN_SHIPMENT }, orderedAt: { gte: new Date(now - SETTLED_AFTER_DAYS * 86400_000) } },
+        orderBy: { shipBy: { sort: 'asc', nulls: 'last' } }, take: OPEN_REFRESH_LIMIT, select: { externalId: true, snapshot: true } })
+      for (const row of open) {
+        const before = parseStored(row.snapshot)
+        const shipmentId = before?.operations.shipmentId
+        if (!before || !shipmentId || listed.has(row.externalId)) continue
+        try {
+          normalized.push(withShipment(before, await readShipmentState(get, shipmentId, before.operations.shippedAt))); refreshed++
+          stored.set(row.externalId, row.snapshot)
+        } catch (error) {
+          if (error instanceof SyncError && error.reconnect) throw error
+        }
+      }
+    }
     const completedAt = new Date()
+    let written = 0
     await db.$transaction(async tx => {
       const owned = await tx.marketplaceAccount.updateMany({ where: { id: accountId, syncLock: lock, ...(execution ? { syncLockUntil: { gt: new Date() } } : {}) }, data: { lastSyncAt: completedAt, syncFrom: fullSync ? from : account.syncFrom ?? historyStart, syncTo: to, ...(fullSync ? { lastFullSyncAt: completedAt } : {}), syncError: null, status: 'CONNECTED' } })
       if (!owned.count) throw new SyncError(409, 'A sincronização perdeu sua reserva. Tente novamente.')
-      for (const snapshot of normalized) await saveOrder(tx, accountId, snapshot, snapshot.financials.productsTotal + snapshot.shipping)
+      // Orders not found among the snapshots read above are new: no second read is needed.
+      const known = new Map([...normalized.map(order => [order.id, undefined] as [string, unknown]), ...stored])
+      written = await saveOrders(tx, accountId, normalized, snapshot => snapshot.financials.productsTotal + snapshot.shipping, known)
     }, { timeout: 60000 })
-    return { accountId, orders: normalized.length, incomplete, lastSyncAt: completedAt.toISOString(), from: from.toISOString(), to: completedAt.toISOString() }
+    return { accountId, orders: remote.length, incomplete, reused, refreshed, written, lastSyncAt: completedAt.toISOString(), from: from.toISOString(), to: completedAt.toISOString() }
   } catch (error) {
     const failure = error instanceof SyncError ? error : new SyncError(502, 'Não foi possível importar os dados. Verifique a conexão e tente novamente.')
     await db.marketplaceAccount.updateMany({ where: { id: accountId, syncLock: lock }, data: { syncError: failure.message, ...(failure.reconnect ? { status: 'EXPIRED' } : {}) } })

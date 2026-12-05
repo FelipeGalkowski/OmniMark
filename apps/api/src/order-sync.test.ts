@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
-import { normalizeOrder, providerFailureDetail, readAllOrders, readReturns, readShipBy, registerOrderSync, syncAccount } from './order-sync.js'
+import { normalizeOrder, providerFailureDetail, readAllOrders, readReturns, readShipBy, readShippedAt, registerOrderSync, syncAccount } from './order-sync.js'
 import { vault } from './mercadolivre.js'
 
 const seller = '42'
@@ -15,7 +15,7 @@ function database(expired = false) {
       findUniqueOrThrow: vi.fn(async () => ({ externalId: seller, credentials: { tokenCipher: vault(key).seal(JSON.stringify({ accessToken: 'old', refreshToken: 'refresh' })), expiresAt: new Date(Date.now() + (expired ? -1000 : 600000)) } })),
     },
     marketplaceCredential: { updateMany: vi.fn(async () => ({ count: 1 })) },
-    order: { upsert: vi.fn(async () => ({ id: 'saved' })) },
+    order: { upsert: vi.fn(async () => ({ id: 'saved' })), findMany: vi.fn(async () => []) },
     orderItem: { deleteMany: vi.fn(), createMany: vi.fn() },
     $transaction: vi.fn(async (fn: any) => fn(db)),
   }
@@ -165,6 +165,64 @@ describe('Importação de pedidos', () => {
     expect(result.operations).toMatchObject({ marketplaceStatus: 'paid', shipmentId: null, shipBy: null, sellerShippingCost: null })
     expect(await readShipBy(vi.fn().mockRejectedValue(new Error('404')), '1', 'ready_to_ship', 'drop_off')).toBeNull()
     expect(await readShipBy(vi.fn(), '1', 'cancelled', 'drop_off')).toBeNull()
+  })
+  it('reaproveita pedidos encerrados e sem alteração na reconciliação completa, sem chamadas extras nem gravação', async () => {
+    vi.stubEnv('TOKEN_ENCRYPTION_KEY', key)
+    const remoteOrder = (date: string) => ({ ...raw(), date_created: date, last_updated: '2026-02-01T10:00:00.000-03:00', tags: [], shipping: { id: 81 } })
+    const storedFrom = (order: any) => {
+      const snapshot = normalizeOrder(order, seller, 10, { status: 'delivered', logisticType: 'drop_off', shippedAt: '2026-01-12T10:00:00.000Z', sellerCost: 5 })
+      snapshot.financials.returnsKnown = true
+      return JSON.parse(JSON.stringify(snapshot))
+    }
+    for (const [date, reused] of [['2026-01-10T12:00:00Z', true], [new Date(Date.now() - 5 * 86400_000).toISOString(), false]] as const) {
+      const db = database(), order = remoteOrder(date)
+      db.order.findMany.mockResolvedValueOnce([{ externalId: '1', snapshot: storedFrom(order) }])
+      const request = vi.fn(async (input: string | URL | Request) => {
+        const url = new URL(String(input))
+        if (url.pathname === '/orders/search') return new Response(JSON.stringify(url.searchParams.get('order.status') ? { results: [], paging: { total: 0 } } : { results: [order], paging: { total: 1 } }))
+        if (url.pathname.includes('/claims/')) return new Response(JSON.stringify({ data: [], paging: { total: 0 } }))
+        if (url.pathname.endsWith('/costs')) return new Response(JSON.stringify({ receiver: { cost: 10 }, senders: [{ user_id: 42, cost: 5 }] }))
+        if (url.pathname.endsWith('/orders')) return new Response(JSON.stringify([{ order_id: 1 }]))
+        if (url.pathname.endsWith('/history')) return new Response(JSON.stringify([{ status: 'shipped', date: '2026-01-12T10:00:00Z' }]))
+        return new Response(JSON.stringify({ status: 'delivered', logistic: { type: 'drop_off' } }))
+      })
+      const result = await syncAccount(db, accountId, request)
+      const paths = request.mock.calls.map(([input]) => new URL(String(input)).pathname)
+      expect(result).toMatchObject({ orders: 1, reused: reused ? 1 : 0, written: 0 })
+      expect(paths.some(path => path.startsWith('/shipments') || path.includes('/claims/'))).toBe(!reused)
+      expect(db.order.upsert).not.toHaveBeenCalled()
+    }
+  })
+  it('atualiza envios em aberto não listados entre reconciliações e registra a data de entrega à transportadora', async () => {
+    vi.stubEnv('TOKEN_ENCRYPTION_KEY', key)
+    const db = database(), account = await db.marketplaceAccount.findUniqueOrThrow()
+    account.lastFullSyncAt = new Date(); account.syncTo = new Date(Date.now() - 300000)
+    db.marketplaceAccount.findUniqueOrThrow.mockResolvedValue(account)
+    const open = normalizeOrder({ ...raw(5), date_created: new Date(Date.now() - 2 * 86400_000).toISOString(), tags: [], shipping: { id: 91 } }, seller, 10,
+      { status: 'ready_to_ship', substatus: 'ready_to_print', logisticType: 'drop_off', shipBy: '2026-12-02T23:59:59.000Z', sellerCost: 5 })
+    db.order.findMany.mockResolvedValueOnce([{ externalId: '5', snapshot: JSON.parse(JSON.stringify(open)) }])
+    const request = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/orders/search') return new Response(JSON.stringify({ results: [], paging: { total: 0 } }))
+      if (url.pathname === '/shipments/91/history') return new Response(JSON.stringify([
+        { status: 'ready_to_ship', substatus: 'printed', date: '2026-12-01T08:00:00Z' },
+        { status: 'ready_to_ship', substatus: 'picked_up', date: '2026-12-01T10:00:00Z' },
+        { status: 'shipped', substatus: null, date: '2026-12-01T15:00:00Z' }]))
+      if (url.pathname === '/shipments/91') return new Response(JSON.stringify({ status: 'shipped', substatus: 'out_for_delivery', logistic: { type: 'drop_off' } }))
+      return new Response('{}', { status: 404 })
+    })
+    const result = await syncAccount(db, accountId, request)
+    expect(result).toMatchObject({ orders: 0, refreshed: 1, written: 1 })
+    expect(db.order.findMany.mock.calls[0][0]).toMatchObject({ where: { accountId, shipmentStatus: { in: ['pending', 'handling', 'ready_to_ship', 'shipped'] } }, take: 100 })
+    const paths = request.mock.calls.map(([input]) => new URL(String(input)).pathname)
+    expect(paths).not.toContain('/shipments/91/costs'); expect(paths).not.toContain('/shipments/91/sla')
+    expect(db.order.upsert.mock.calls[0][0].update).toMatchObject({ status: 'shipped', shipmentStatus: 'shipped', shipmentSubstatus: 'out_for_delivery',
+      shipBy: null, shippedAt: new Date('2026-12-01T10:00:00Z'), sellerShippingCost: 5, buyerShipping: 10 })
+  })
+  it('lê a data de envio no histórico e trata histórico ausente como desconhecido', async () => {
+    expect(await readShippedAt(vi.fn(async () => [{ status: 'handling', date: '2026-12-01T08:00:00Z' }, { status: 'ready_to_ship', substatus: 'dropped_off', date: '2026-12-01T09:00:00Z' }]), '1')).toBe('2026-12-01T09:00:00.000Z')
+    expect(await readShippedAt(vi.fn(async () => [{ status: 'handling', date: '2026-12-01T08:00:00Z' }]), '1')).toBeNull()
+    expect(await readShippedAt(vi.fn().mockRejectedValue(new Error('404')), '1')).toBeNull()
   })
   it('renova e grava o refresh token rotacionado antes de consultar pedidos', async () => {
     vi.stubEnv('TOKEN_ENCRYPTION_KEY', key); vi.stubEnv('ML_CLIENT_ID', '123'); vi.stubEnv('SECRET_KEY_ML', 'secret')

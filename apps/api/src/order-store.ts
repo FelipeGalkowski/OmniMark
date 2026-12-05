@@ -38,10 +38,40 @@ export function itemRows(orderId: string, items: StoredItem[]) {
     externalSku: item.sku ?? null, listingId: item.listingId ?? null, saleFee: item.saleFee ?? null }))
 }
 
+// JSONB does not keep key order: compare snapshots with keys sorted.
+export function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  if (value && typeof value === 'object') return `{${Object.keys(value).filter(key => (value as any)[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${stableJson((value as any)[key])}`).join(',')}}`
+  return JSON.stringify(value) ?? 'null'
+}
+
+type Reader = { order: { findMany(args: any): Promise<{ externalId: string; snapshot: unknown }[]> } }
+export async function storedSnapshots(db: Reader, accountId: string, externalIds: string[]) {
+  const stored = new Map<string, unknown>()
+  for (let offset = 0; offset < externalIds.length; offset += 5000) {
+    const rows = await db.order.findMany({ where: { accountId, externalId: { in: externalIds.slice(offset, offset + 5000) } }, select: { externalId: true, snapshot: true } })
+    for (const row of rows) stored.set(row.externalId, row.snapshot)
+  }
+  return stored
+}
+
 type Tx = Pick<Prisma.TransactionClient, 'order' | 'orderItem'>
-export async function saveOrder(tx: Tx, accountId: string, order: StoredOrder & { id: string }, grossAmount: number | null) {
+async function writeOrder(tx: Tx, accountId: string, order: StoredOrder & { id: string }, grossAmount: number | null) {
   const data = orderColumns(order, grossAmount)
   const saved = await tx.order.upsert({ where: { accountId_externalId: { accountId, externalId: order.id } }, create: { accountId, externalId: order.id, ...data }, update: data })
   await tx.orderItem.deleteMany({ where: { orderId: saved.id } })
   await tx.orderItem.createMany({ data: itemRows(saved.id, order.items) })
+}
+
+// Every column derives from the snapshot, so an identical snapshot means nothing to write.
+// `known` holds snapshots the caller already read, so they are not read again.
+export async function saveOrders<T extends StoredOrder & { id: string }>(tx: Tx & Reader, accountId: string, orders: T[], grossAmount: (order: T) => number | null, known = new Map<string, unknown>()) {
+  const stored = new Map(known)
+  for (const [id, snapshot] of await storedSnapshots(tx, accountId, orders.map(order => order.id).filter(id => !known.has(id)))) stored.set(id, snapshot)
+  let written = 0
+  for (const order of orders) {
+    if (stored.has(order.id) && stableJson(stored.get(order.id)) === stableJson(order)) continue
+    await writeOrder(tx, accountId, order, grossAmount(order)); written++
+  }
+  return written
 }

@@ -106,7 +106,7 @@ function database(expired = false) {
       expiresAt: new Date(Date.now() + (expired ? -1 : 600000)) } }
   const db: any = { marketplaceAccount: { findUniqueOrThrow: vi.fn(async () => account), updateMany: vi.fn(async () => ({ count: 1 })) },
     marketplaceCredential: { updateMany: vi.fn(async ({ data }: any) => { Object.assign(account.credentials, data); return { count: 1 } }) },
-    order: { upsert: vi.fn(async () => ({ id: 'saved' })) }, orderItem: { deleteMany: vi.fn(), createMany: vi.fn() } }
+    order: { upsert: vi.fn(async () => ({ id: 'saved' })), findMany: vi.fn(async () => []) }, orderItem: { deleteMany: vi.fn(), createMany: vi.fn() } }
   db.$transaction = vi.fn(async (fn: any) => fn(db))
   return { db, account, config }
 }

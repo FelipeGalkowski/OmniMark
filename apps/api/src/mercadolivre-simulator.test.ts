@@ -13,7 +13,7 @@ function database(environment: 'SANDBOX' | 'PRODUCTION' = 'SANDBOX', incremental
   const db: any = {
     marketplaceAccount: { findUniqueOrThrow: vi.fn(async () => account), updateMany: vi.fn(async () => ({ count: 1 })) },
     marketplaceCredential: { updateMany: vi.fn(async () => ({ count: 1 })) },
-    order: { upsert: vi.fn(async () => ({ id: 'saved' })) }, orderItem: { deleteMany: vi.fn(), createMany: vi.fn() },
+    order: { upsert: vi.fn(async () => ({ id: 'saved' })), findMany: vi.fn(async () => []) }, orderItem: { deleteMany: vi.fn(), createMany: vi.fn() },
   }
   db.$transaction = vi.fn(async (fn: any) => fn(db))
   return db
@@ -44,6 +44,26 @@ it('returns the same history on every sync and adds new orders only as time pass
   await syncAccount(later, 'account', mercadoLivreSimulator(SIMULATED_SELLER_ID, () => now + 6 * 3600_000), { lease: 'lease' })
   const ids = new Set(snapshots(first).map((order: any) => order.id))
   expect(snapshots(later).filter((order: any) => !ids.has(order.id)).length).toBeGreaterThan(0)
+})
+it('reuses settled history on the next full reconciliation, records shipping dates and rewrites nothing unchanged', async () => {
+  const first = database(), firstFetch = vi.fn(mercadoLivreSimulator(SIMULATED_SELLER_ID, () => now))
+  const firstRun = await syncAccount(first, 'account', firstFetch, { lease: 'lease' })
+  const stored = snapshots(first)
+  expect(stored.filter((order: any) => order.status === 'shipped' || order.status === 'delivered').every((order: any) => order.operations.shippedAt)).toBe(true)
+  expect(stored.some((order: any) => order.status === 'paid' && order.operations.shipBy)).toBe(true)
+  const second = database()
+  second.order.findMany.mockImplementation(async (args: any) => stored.filter((order: any) => args.where.externalId.in.includes(order.id)).map((order: any) => ({ externalId: order.id, snapshot: JSON.parse(JSON.stringify(order)) })))
+  const fetch = vi.fn(mercadoLivreSimulator(SIMULATED_SELLER_ID, () => now))
+  const secondRun = await syncAccount(second, 'account', fetch, { lease: 'lease' }) as any
+  expect(secondRun.orders).toBe(firstRun.orders)
+  const settled = stored.filter((order: any) => Date.parse(order.date) < now - 60 * 86400_000 && order.shippingKnown !== false && order.financials.returnsKnown
+    && order.financials.returns.every((item: any) => ['completed', 'cancelled'].includes(item.status))
+    && (!order.operations.shipmentId || ['delivered', 'not_delivered', 'cancelled'].includes(order.operations.shipmentStatus)))
+  expect(settled.length).toBeGreaterThan(firstRun.orders * 0.4)
+  expect(secondRun.reused).toBe(settled.length)
+  expect(secondRun.written).toBe(0)
+  // Reused orders skip their shipment, cost, linked-order, deadline, history and claim calls.
+  expect(fetch.mock.calls.length).toBeLessThan(firstFetch.mock.calls.length * 0.6)
 })
 it('answers incremental syncs with only recently updated orders', async () => {
   const db = database('SANDBOX', true)

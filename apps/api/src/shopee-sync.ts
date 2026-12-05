@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { SyncError } from './order-sync.js'
 import type { SyncExecution } from './sync-contract.js'
-import { emptyOperations, saveOrder, type OrderOperations } from './order-store.js'
+import { emptyOperations, saveOrders, type OrderOperations } from './order-store.js'
 const AWAITING_DISPATCH = new Set(['READY_TO_SHIP', 'PROCESSED', 'INVOICE_PENDING'])
 import { shopeeConfiguration, shopeeSignedUrl, refreshShopeeCredential, type ShopeeTokens } from './shopee-client.js'
 
@@ -165,7 +165,7 @@ export async function syncShopeeAccount(db: PrismaClient, accountId: string, req
       data: { lastSyncAt: completedAt, syncFrom: full ? from : account.syncFrom ?? historyStart, syncTo: to,
         ...(full ? { lastFullSyncAt: completedAt } : {}), syncError: null, status: 'CONNECTED' } })
     if (owned.count !== 1) throw new SyncError(409, 'A sincronização Shopee perdeu sua reserva.')
-    for (const snapshot of orders) await saveOrder(tx, accountId, snapshot, snapshot.financials.orderTotal)
+    await saveOrders(tx, accountId, orders, snapshot => snapshot.financials.orderTotal)
   }, { timeout: 60000 })
   return { orders: orders.length, incomplete: orders.length }
 }

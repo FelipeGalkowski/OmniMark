@@ -5,7 +5,7 @@ import { vault } from './mercadolivre.js'
 import { magaluTenant, MAGALU_SCOPES } from './magalu.js'
 import { SyncError } from './order-sync.js'
 import type { SyncExecution } from './sync-contract.js'
-import { emptyOperations, saveOrder, type OrderOperations } from './order-store.js'
+import { emptyOperations, saveOrders, type OrderOperations } from './order-store.js'
 import { magaluAccountContext, magaluRequestHeaders } from './magalu-environment.js'
 
 import { magaluDiagnostic } from './magalu-diagnostic.js'
@@ -197,7 +197,7 @@ export async function syncMagaluAccount(db: PrismaClient, accountId: string, req
       ...(fullSync ? { lastFullSyncAt: completedAt } : {}), syncError: null, status: 'CONNECTED',
     } })
     if (!owned.count) throw new SyncError(409, 'A sincronização Magalu perdeu sua reserva.')
-    for (const snapshot of normalized) await saveOrder(tx, accountId, snapshot, snapshot.financials.productsTotal + snapshot.shipping)
+    await saveOrders(tx, accountId, normalized, snapshot => snapshot.financials.productsTotal + snapshot.shipping)
   }, { timeout: 60000 })
   return { orders: normalized.length, incomplete: normalized.length }
 }

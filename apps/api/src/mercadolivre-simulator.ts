@@ -122,7 +122,7 @@ export function mercadoLivreSimulator(sellerId: string, clock: () => number = Da
         .sort((a, b) => Date.parse(b.date_created) - Date.parse(a.date_created))
       return respond({ results: matches.slice(offset, offset + limit), paging: { total: matches.length, offset, limit } })
     }
-    const shipment = url.pathname.match(/^\/shipments\/4(\d+)(\/costs|\/orders|\/sla)?$/)
+    const shipment = url.pathname.match(/^\/shipments\/4(\d+)(\/costs|\/orders|\/sla|\/history)?$/)
     if (shipment) {
       const order = find(shipment[1], now)
       if (!order?.shipping) return respond({ message: 'shipment not found' }, 404)
@@ -131,6 +131,9 @@ export function mercadoLivreSimulator(sellerId: string, clock: () => number = Da
       // Dispatch deadline: two days after payment, as the /sla resource reports for pending shipments.
       if (shipment[2] === '/sla') return order.paidAt === undefined ? respond({ message: 'sla not found' }, 404)
         : respond({ status: now > order.paidAt + 2 * DAY ? 'delayed' : 'on_time', expected_date: new Date(order.paidAt + 2 * DAY).toISOString() })
+      if (shipment[2] === '/history') return respond([
+        [order.paidAt, 'ready_to_ship', 'ready_to_print'], [order.shipping.shippedAt, 'shipped', null], [order.shipping.deliveredAt, 'delivered', null], [order.cancelledAt, 'cancelled', null],
+      ].filter(([time]) => reached(time as number | undefined, now)).map(([time, status, substatus]) => ({ status, substatus, date: new Date(time as number).toISOString() })))
       return respond({ id: Number(`4${order.id}`), status: shipmentStatus(order, now), logistic: { mode: 'me2', type: 'drop_off' } })
     }
     if (url.pathname === '/post-purchase/v1/claims/search') {

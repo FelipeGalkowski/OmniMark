@@ -122,13 +122,16 @@ export function mercadoLivreSimulator(sellerId: string, clock: () => number = Da
         .sort((a, b) => Date.parse(b.date_created) - Date.parse(a.date_created))
       return respond({ results: matches.slice(offset, offset + limit), paging: { total: matches.length, offset, limit } })
     }
-    const shipment = url.pathname.match(/^\/shipments\/4(\d+)(\/costs|\/orders)?$/)
+    const shipment = url.pathname.match(/^\/shipments\/4(\d+)(\/costs|\/orders|\/sla)?$/)
     if (shipment) {
       const order = find(shipment[1], now)
       if (!order?.shipping) return respond({ message: 'shipment not found' }, 404)
       if (shipment[2] === '/costs') return respond({ receiver: { cost: order.shipping.cost } })
       if (shipment[2] === '/orders') return respond([{ order_id: Number(order.id) }])
-      return respond({ id: Number(`4${order.id}`), status: shipmentStatus(order, now) })
+      // Dispatch deadline: two days after payment, as the /sla resource reports for pending shipments.
+      if (shipment[2] === '/sla') return order.paidAt === undefined ? respond({ message: 'sla not found' }, 404)
+        : respond({ status: now > order.paidAt + 2 * DAY ? 'delayed' : 'on_time', expected_date: new Date(order.paidAt + 2 * DAY).toISOString() })
+      return respond({ id: Number(`4${order.id}`), status: shipmentStatus(order, now), logistic: { mode: 'me2', type: 'drop_off' } })
     }
     if (url.pathname === '/post-purchase/v1/claims/search') {
       const order = find(url.searchParams.get('order_id') ?? '', now)

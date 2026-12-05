@@ -5,6 +5,7 @@ import { vault } from './mercadolivre.js'
 import { magaluTenant, MAGALU_SCOPES } from './magalu.js'
 import { SyncError } from './order-sync.js'
 import type { SyncExecution } from './sync-contract.js'
+import { emptyOperations, saveOrder, type OrderOperations } from './order-store.js'
 import { magaluAccountContext, magaluRequestHeaders } from './magalu-environment.js'
 
 import { magaluDiagnostic } from './magalu-diagnostic.js'
@@ -17,12 +18,17 @@ const remoteOrder = z.object({
   purchased_at: z.string().datetime({ offset: true }).nullish(), created_at: z.string().datetime({ offset: true }).nullish(),
   approved_at: z.string().datetime({ offset: true }).nullish(),
   status: z.enum(['new', 'approved', 'cancelled', 'finished']),
-  amounts: amount.extend({ freight: amount.nullish() }),
+  // Optional enrichments from the documented order schema: malformed values become unknown instead of failing the import.
+  amounts: amount.extend({ freight: amount.nullish(), commission: amount.nullish().catch(null) }),
   deliveries: z.array(z.object({
     id: z.string().min(1), seller: z.object({ id: z.string().min(1) }),
     status: z.enum(['new', 'approved', 'invoiced', 'shipped', 'delivered', 'cancelled', 'frozen']),
+    shipping: z.object({
+      handling_time: z.object({ limit_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => !Number.isNaN(Date.parse(value))) }).nullish().catch(null),
+      posting_date: z.string().max(64).refine(value => !Number.isNaN(Date.parse(value))).nullish().catch(null),
+    }).nullish().catch(null),
     items: z.array(z.object({
-      quantity: z.number().int().positive(), info: z.object({ name: z.string().min(1).max(1000) }),
+      quantity: z.number().int().positive(), info: z.object({ name: z.string().min(1).max(1000), sku: z.string().max(256).nullish().catch(null) }),
       unit_price: z.object({ currency: z.literal('BRL'), normalizer: z.number().int().positive().safe(), value: integer }),
     })).min(1),
   })).min(1),
@@ -41,10 +47,23 @@ export function normalizeMagaluOrder(raw: unknown, tenant: string) {
   const active = order.deliveries.filter(delivery => delivery.status !== 'cancelled')
   const status = order.status === 'cancelled' ? 'cancelled' : active.length && active.every(delivery => delivery.status === 'delivered') ? 'delivered'
     : active.some(delivery => ['shipped', 'delivered'].includes(delivery.status)) ? 'shipped' : paymentConfirmed ? 'paid' : 'pending'
+  // handling_time.limit_date is a calendar date (YYYY-MM-DD) for preparing and posting the package:
+  // stored as the end of that day in Brasília time. The earliest pending delivery sets the order deadline.
+  const pending = active.filter(delivery => ['new', 'approved', 'invoiced'].includes(delivery.status))
+  const limits = pending.map(delivery => delivery.shipping?.handling_time?.limit_date).filter((value): value is string => !!value).sort()
+  const postings = active.map(delivery => delivery.shipping?.posting_date ?? null)
+  const single = active.length === 1 ? active[0] : null
   return {
     id: order.code, marketplace: 'magalu', date, status,
-    items: order.deliveries.flatMap(delivery => delivery.items.map(item => ({ name: item.info.name, qty: item.quantity, unitPrice: real(item.unit_price.value, item.unit_price.normalizer) }))),
+    items: order.deliveries.flatMap(delivery => delivery.items.map(item => ({ name: item.info.name, qty: item.quantity, unitPrice: real(item.unit_price.value, item.unit_price.normalizer), sku: item.info.sku ?? null }))),
     shipping, shippingKnown: !!freight,
+    operations: {
+      ...emptyOperations(order.status),
+      shipmentId: single?.id ?? null, shipmentStatus: single?.status ?? null,
+      shipBy: pending.length && limits.length === pending.length ? new Date(`${limits[0]}T23:59:59.999-03:00`).toISOString() : null,
+      shippedAt: postings.length && postings.every(Boolean) ? new Date(Math.max(...postings.map(value => Date.parse(value!)))).toISOString() : null,
+      marketplaceFee: order.amounts.commission ? real(order.amounts.commission.total, order.amounts.commission.normalizer) : null,
+    } satisfies OrderOperations,
     // Order total is authoritative and already includes discounts and freight.
     // Returns/refunds require their own reconciliation; absence is not a known zero.
     financials: { productsTotal: Math.round((total - shipping) * 100) / 100, discount: 0, paymentConfirmed,
@@ -171,13 +190,7 @@ export async function syncMagaluAccount(db: PrismaClient, accountId: string, req
       ...(fullSync ? { lastFullSyncAt: completedAt } : {}), syncError: null, status: 'CONNECTED',
     } })
     if (!owned.count) throw new SyncError(409, 'A sincronização Magalu perdeu sua reserva.')
-    for (const snapshot of normalized) {
-      const saved = await tx.order.upsert({ where: { accountId_externalId: { accountId, externalId: snapshot.id } },
-        create: { accountId, externalId: snapshot.id, status: snapshot.status, currency: 'BRL', orderedAt: new Date(snapshot.date), grossAmount: snapshot.financials.productsTotal + snapshot.shipping, snapshot: snapshot as Prisma.InputJsonValue },
-        update: { status: snapshot.status, orderedAt: new Date(snapshot.date), grossAmount: snapshot.financials.productsTotal + snapshot.shipping, snapshot: snapshot as Prisma.InputJsonValue } })
-      await tx.orderItem.deleteMany({ where: { orderId: saved.id } })
-      await tx.orderItem.createMany({ data: snapshot.items.map(item => ({ orderId: saved.id, title: item.name, quantity: item.qty, unitPrice: item.unitPrice })) })
-    }
+    for (const snapshot of normalized) await saveOrder(tx, accountId, snapshot, snapshot.financials.productsTotal + snapshot.shipping)
   }, { timeout: 60000 })
   return { orders: normalized.length, incomplete: normalized.length }
 }

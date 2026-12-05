@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Fastify from 'fastify'
-import { normalizeOrder, providerFailureDetail, readAllOrders, readReturns, registerOrderSync, syncAccount } from './order-sync.js'
+import { normalizeOrder, providerFailureDetail, readAllOrders, readReturns, readShipBy, registerOrderSync, syncAccount } from './order-sync.js'
 import { vault } from './mercadolivre.js'
 
 const seller = '42'
@@ -129,6 +129,42 @@ describe('Importação de pedidos', () => {
     expect(await syncAccount(db, accountId, request)).toMatchObject({ orders: 1, incomplete: 0 })
     expect(db.order.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { accountId_externalId: { accountId, externalId: '1' } } }))
     expect(db.marketplaceAccount.updateMany.mock.lastCall[0].data).toEqual({ syncLock: null, syncLockUntil: null })
+  })
+  it('grava dados de envio, prazo de despacho, SKU, anúncio e tarifa bruta do fornecedor', async () => {
+    vi.stubEnv('TOKEN_ENCRYPTION_KEY', key)
+    const db = database()
+    const order = (id: number, shipment: number) => ({ ...raw(id), tags: [], shipping: { id: shipment },
+      order_items: [{ item: { title: 'Produto', id: 'MLB123', seller_sku: 'SKU-1' }, quantity: 2, unit_price: 100, sale_fee: 12.5 }] })
+    const shipments: Record<string, unknown> = {
+      '/shipments/71': { status: 'ready_to_ship', substatus: 'ready_to_print', logistic: { mode: 'me2', type: 'drop_off' } },
+      '/shipments/72': { status: 'ready_to_ship', substatus: 'in_warehouse', logistic: { mode: 'me2', type: 'fulfillment' } },
+      '/shipments/71/sla': { status: 'on_time', expected_date: '2026-09-22T23:59:59-03:00' },
+    }
+    const request = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.includes('/claims/')) return new Response(JSON.stringify({ data: [], paging: { total: 0 } }))
+      if (url.pathname === '/orders/search') return new Response(JSON.stringify(url.searchParams.get('order.status') ? { results: [], paging: { total: 0 } } : { results: [order(1, 71), order(2, 72)], paging: { total: 2 } }))
+      const id = url.pathname.match(/^\/shipments\/(\d+)/)![1]
+      if (url.pathname.endsWith('/costs')) return new Response(JSON.stringify({ receiver: { cost: 10 }, senders: [{ user_id: 42, cost: 8.19 }, { user_id: 7, cost: 3 }] }))
+      if (url.pathname.endsWith('/orders')) return new Response(JSON.stringify([{ order_id: id === '71' ? 1 : 2 }]))
+      return shipments[url.pathname] ? new Response(JSON.stringify(shipments[url.pathname])) : new Response('{}', { status: 404 })
+    })
+    await syncAccount(db, accountId, request)
+    const paths = request.mock.calls.map(([input]) => new URL(String(input)).pathname)
+    expect(paths).toContain('/shipments/71/sla')
+    expect(paths).not.toContain('/shipments/72/sla')
+    const saved = db.order.upsert.mock.calls.map(([args]: any[]) => args.create)
+    expect(saved[0]).toMatchObject({ marketplaceStatus: 'paid', shipmentId: '71', shipmentStatus: 'ready_to_ship', shipmentSubstatus: 'ready_to_print',
+      logisticType: 'drop_off', shipBy: new Date('2026-09-23T02:59:59Z'), buyerShipping: 10, sellerShippingCost: 8.19, marketplaceFee: null })
+    expect(saved[1]).toMatchObject({ logisticType: 'fulfillment', shipBy: null })
+    expect(db.orderItem.createMany.mock.calls[0][0].data).toEqual([{ orderId: 'saved', title: 'Produto', quantity: 2, unitPrice: 100, externalSku: 'SKU-1', listingId: 'MLB123', saleFee: 12.5 }])
+  })
+  it('mantém o pedido quando prazo, logística ou tarifa vêm ausentes ou inválidos', async () => {
+    const result = normalizeOrder({ ...raw(), order_items: [{ item: { title: 'Produto', seller_sku: 123 }, quantity: 1, unit_price: 50, sale_fee: -1 }] }, seller, 0)
+    expect(result.items[0]).toMatchObject({ sku: null, listingId: null, saleFee: null })
+    expect(result.operations).toMatchObject({ marketplaceStatus: 'paid', shipmentId: null, shipBy: null, sellerShippingCost: null })
+    expect(await readShipBy(vi.fn().mockRejectedValue(new Error('404')), '1', 'ready_to_ship', 'drop_off')).toBeNull()
+    expect(await readShipBy(vi.fn(), '1', 'cancelled', 'drop_off')).toBeNull()
   })
   it('renova e grava o refresh token rotacionado antes de consultar pedidos', async () => {
     vi.stubEnv('TOKEN_ENCRYPTION_KEY', key); vi.stubEnv('ML_CLIENT_ID', '123'); vi.stubEnv('SECRET_KEY_ML', 'secret')

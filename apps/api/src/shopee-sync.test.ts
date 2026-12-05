@@ -21,6 +21,7 @@ it('preserves cents and buyer-paid total without using carrier cost as buyer fre
   expect(normalized).toMatchObject({ status: 'paid', shippingKnown: false,
     financials: { orderTotal: 99.9, paymentConfirmed: true, refundsKnown: false, returnsKnown: false, discountKnown: false } })
   expect(normalized.items[0]).toMatchObject({ qty: 2, unitPrice: 49.95 })
+  expect(normalized.operations).toMatchObject({ marketplaceStatus: 'READY_TO_SHIP', shipBy: null, logisticType: null, marketplaceFee: null })
   expect(JSON.stringify(normalized)).not.toMatch(/private|actual_shipping_fee|buyer_cpf/)
   expect(normalizeShopeeOrder({ ...order(), order_status: 'COMPLETED' }).status).toBe('delivered')
   expect(normalizeShopeeOrder({ ...order(), order_status: 'CANCELLED' }).financials.paymentConfirmed).toBe(true)

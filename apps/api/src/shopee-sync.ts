@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { SyncError } from './order-sync.js'
 import type { SyncExecution } from './sync-contract.js'
+import { emptyOperations, saveOrder } from './order-store.js'
 import { shopeeConfiguration, shopeeSignedUrl, refreshShopeeCredential, type ShopeeTokens } from './shopee-client.js'
 
 const orderId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/)
@@ -35,6 +36,8 @@ export function normalizeShopeeOrder(raw: unknown) {
         unitPrice: bundle || item.model_discounted_price == null ? null : cents(item.model_discounted_price) / 100 }
     }),
     shipping: 0, shippingKnown: false,
+    // Shopee logistics, deadline and SKU fields await verification against the official documentation.
+    operations: emptyOperations(order.order_status),
     financials: { orderTotal: total, discount: 0, discountKnown: false, paymentConfirmed,
       refundsKnown: false, returnsKnown: false, refunds: [], returns: [] },
   }
@@ -146,14 +149,7 @@ export async function syncShopeeAccount(db: PrismaClient, accountId: string, req
       data: { lastSyncAt: completedAt, syncFrom: full ? from : account.syncFrom ?? historyStart, syncTo: to,
         ...(full ? { lastFullSyncAt: completedAt } : {}), syncError: null, status: 'CONNECTED' } })
     if (owned.count !== 1) throw new SyncError(409, 'A sincronização Shopee perdeu sua reserva.')
-    for (const snapshot of orders) {
-      const data = { status: snapshot.status, currency: 'BRL', orderedAt: new Date(snapshot.date),
-        grossAmount: snapshot.financials.orderTotal, snapshot: snapshot as Prisma.InputJsonValue }
-      const saved = await tx.order.upsert({ where: { accountId_externalId: { accountId, externalId: snapshot.id } },
-        create: { accountId, externalId: snapshot.id, ...data }, update: data })
-      await tx.orderItem.deleteMany({ where: { orderId: saved.id } })
-      await tx.orderItem.createMany({ data: snapshot.items.map(item => ({ orderId: saved.id, title: item.name, quantity: item.qty, unitPrice: item.unitPrice })) })
-    }
+    for (const snapshot of orders) await saveOrder(tx, accountId, snapshot, snapshot.financials.orderTotal)
   }, { timeout: 60000 })
   return { orders: orders.length, incomplete: orders.length }
 }

@@ -185,15 +185,31 @@ model Order {
   updatedAt DateTime @updatedAt
   items OrderItem[]
   snapshot Json?
+  // Operational fields read from the marketplace; null means not provided or not yet read.
+  marketplaceStatus String?
+  shipmentId String?
+  shipmentStatus String?
+  shipmentSubstatus String?
+  logisticType String?
+  shipBy DateTime?
+  shippedAt DateTime?
+  buyerShipping Decimal? @db.Decimal(18,2)
+  sellerShippingCost Decimal? @db.Decimal(18,2)
+  marketplaceFee Decimal? @db.Decimal(18,2)
   @@unique([accountId, externalId])
   @@index([accountId, orderedAt])
+  @@index([accountId, status])
+  @@index([accountId, shipBy])
 }
 model OrderItem {
   id String @id @default(uuid())
   orderId String
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   externalSku String?
+  listingId String?
   title String
   quantity Int
   unitPrice Decimal? @db.Decimal(18,2)
+  // Provider value as returned (Mercado Livre order_items[].sale_fee); unit vs. line semantics not yet verified.
+  saleFee Decimal? @db.Decimal(18,2)
 }

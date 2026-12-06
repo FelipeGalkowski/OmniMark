@@ -20,3 +20,33 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: docker build -t omnimark:check .
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: omnimark
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U omnimark"
+          --health-interval 5s
+          --health-retries 10
+    env:
+      POSTGRES_URL: postgresql://omnimark:ci_only@localhost:5432
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+      - run: bash scripts/check-migrations.sh
+      - run: npx vitest run src/database.integration.test.ts
+        working-directory: apps/api
+        env:
+          TEST_DATABASE_URL: postgresql://omnimark:ci_only@localhost:5432/fresh_check

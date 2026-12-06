@@ -4,6 +4,8 @@
 
 export const MARKETPLACE_IDS = ['mercadolivre', 'magalu', 'amazon', 'shopee'] as const
 export const ORDER_STATUSES = ['pending', 'paid', 'shipped', 'delivered', 'cancelled', 'returned'] as const
+// Logistic types in which the marketplace itself ships: nothing for the seller to dispatch.
+export const MARKETPLACE_FULFILLMENT = ['fulfillment', 'fulfilled_by_shopee']
 export type MarketplaceKey = typeof MARKETPLACE_IDS[number]
 export type OrderStatusKey = typeof ORDER_STATUSES[number]
 

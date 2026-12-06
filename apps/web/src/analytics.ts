@@ -9,7 +9,7 @@ export const CONSENT_KEY = 'omnimark_analytics_consent_v1'
 export type Consent = 'granted' | 'denied'
 export const SCREENS = {
   login: 'Entrar', signup: 'Cadastro', forgot: 'Recuperar senha', verify: 'Confirmar e-mail',
-  overview: 'Visão Geral', orders: 'Pedidos', accounts: 'Contas', myaccount: 'Minha conta', onboarding: 'Criar empresa',
+  overview: 'Visão Geral', orders: 'Pedidos', shipping: 'Expedição', accounts: 'Contas', myaccount: 'Minha conta', onboarding: 'Criar empresa',
 } as const
 export type Screen = keyof typeof SCREENS
 
@@ -83,7 +83,7 @@ export type AnalyticsEvents = {
   marketplace_connected: { marketplace: ConnectableMarketplace }
   marketplace_connect_failed: { marketplace: ConnectableMarketplace; stage: 'authorize' | 'complete' }
   account_disconnect: { marketplace: 'mercadolivre' | 'magalu' | 'shopee' | 'amazon' }
-  filter_change: { screen: 'overview' | 'orders'; filter: 'date_range' | 'marketplace' | 'account' | 'status' | 'search' | 'clear' }
+  filter_change: { screen: 'overview' | 'orders' | 'shipping'; filter: 'date_range' | 'marketplace' | 'account' | 'status' | 'search' | 'clear' }
 }
 export function trackEvent<E extends keyof AnalyticsEvents>(event: E, ...params: AnalyticsEvents[E] extends undefined ? [] : [AnalyticsEvents[E]]) {
   syncConsent()

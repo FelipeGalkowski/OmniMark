@@ -91,6 +91,17 @@ it('resume a expedição: a enviar, atrasados, sem prazo e enviados no período,
   expect(noDeadline).toEqual({ ...awaiting, shipBy: null })
   expect(shipped).toEqual({ accountId: { in: [magalu] }, shippedAt: { gte: new Date('2026-11-01T03:00:00.000Z'), lt: new Date('2026-12-01T03:00:00.000Z') } })
 })
+it('lista os pedidos de cada card da expedição, do mais urgente ao menos urgente', async () => {
+  rows = [order('1', ml, 'mercadolivre', '2026-11-20T12:00:00.000Z')]
+  const response = await app.inject(`/companies/${companyId}/shipping/orders?${range}&view=late&marketplaces=mercadolivre`)
+  expect(response.json()).toMatchObject({ total: 1, page: 1, pageSize: 50, orders: [{ id: '1', companyId, operations: { shipBy: '2026-12-02T02:59:59.999Z' } }] })
+  const list = db.order.findMany.mock.calls[0][0]
+  expect(list.where).toMatchObject({ accountId: { in: [ml] }, status: 'paid', shippedAt: null, shipBy: { lt: expect.any(Date) } })
+  expect(list.orderBy).toEqual([{ shipBy: { sort: 'asc', nulls: 'last' } }, { orderedAt: 'asc' }, { externalId: 'asc' }])
+  await app.inject(`/companies/${companyId}/shipping/orders?${range}&view=shipped`)
+  expect(db.order.findMany.mock.calls[1][0]).toMatchObject({ where: { shippedAt: { gte: new Date('2026-11-01T03:00:00.000Z') } }, orderBy: [{ shippedAt: 'desc' }, { externalId: 'desc' }] })
+  expect((await app.inject(`/companies/${companyId}/shipping/orders?${range}&view=all`)).statusCode).toBe(400)
+})
 it('agrupa meses por fuso e mantém valores desconhecidos vazios na planilha', () => {
   expect(monthKey(new Date('2026-01-01T02:00:00Z'), 'America/Sao_Paulo')).toBe('2025-12')
   expect(monthKey(new Date('2026-01-01T02:00:00Z'), 'UTC')).toBe('2026-01')

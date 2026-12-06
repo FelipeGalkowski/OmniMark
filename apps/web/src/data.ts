@@ -2,7 +2,7 @@
 export type MarketplaceId = "mercadolivre" | "magalu" | "amazon" | "shopee"
 export type OrderStatus   = "pending" | "paid" | "shipped" | "delivered" | "cancelled" | "returned"
 export type AccountStatus = "pending" | "connected" | "syncing" | "error" | "reconnect_needed"
-export type Page          = "overview" | "orders" | "accounts" | "myaccount"
+export type Page          = "overview" | "orders" | "shipping" | "accounts" | "myaccount"
 
 export interface Company {
   id: string
@@ -47,6 +47,18 @@ export interface OrderItem {
   name: string
   qty: number
   unitPrice: number | null
+  sku?: string | null
+}
+
+/** Shipping data read from the marketplace; null means not provided. Dates are ISO strings. */
+export interface OrderOperations {
+  shipmentId?: string | null
+  shipmentStatus?: string | null
+  shipmentSubstatus?: string | null
+  logisticType?: string | null
+  carrier?: string | null
+  shipBy?: string | null
+  shippedAt?: string | null
 }
 
 export interface Order {
@@ -59,6 +71,7 @@ export interface Order {
   items: OrderItem[]
   shipping: number
   shippingKnown?: boolean
+  operations?: OrderOperations | null
   financials?: {
     orderTotal?: number | null
     discountKnown?: boolean
@@ -336,7 +349,10 @@ export const ALL_ORDERS: Order[] = generateOrders().map((order, index) => {
   const refunded = paymentConfirmed && (order.status === 'returned' || order.status === 'cancelled')
   const partial = order.status === 'delivered' && index % 13 === 0
   const requested = order.status === 'delivered' && !partial && index % 17 === 0
-  return { ...order, financials: {
+  const day = 86400000
+  const operations = order.status === 'paid' ? { logisticType: index % 3 === 0 ? 'cross_docking' : 'drop_off', shipBy: new Date(order.date.getTime() + 2 * day).toISOString(), shippedAt: null, shipmentSubstatus: 'ready_to_print' }
+    : order.status === 'shipped' || order.status === 'delivered' ? { logisticType: 'drop_off', shipBy: new Date(order.date.getTime() + 2 * day).toISOString(), shippedAt: new Date(order.date.getTime() + day).toISOString() } : null
+  return { ...order, operations, financials: {
     paymentConfirmed, discount,
     refunds: refunded || partial ? [{ id: `demo-refund-${order.id}`, amount: partial ? Math.round(total * 25) / 100 : total, status: 'confirmed' as const, date: new Date(Math.min(DEMO_NOW.getTime(), order.date.getTime() + 5 * 86400000)) }] : [],
     returns: order.status === 'returned' ? [{ id: `demo-return-${order.id}`, status: 'completed' as const }] : requested ? [{ id: `demo-return-${order.id}`, status: 'requested' as const }] : [],

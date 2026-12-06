@@ -100,5 +100,10 @@ describe.skipIf(!url)('Banco PostgreSQL real', () => {
     // Waiting to ship, whatever the order date: ABC-1 and SHIP-LATE (deadline passed), abc-2 and OLD-1 (no deadline), SHIP-OK.
     // SHIP-FULL is shipped by the marketplace; XYZ-3 is cancelled; SHIP-DONE was handed over within the period.
     expect(summary).toEqual({ orders: 7, toShip: 5, late: 2, noDeadline: 2, shipped: 1 })
+    const view = async (name: string) => (await app.inject(`/companies/${ids.company}/shipping/orders?${range}&marketplaces=mercadolivre&view=${name}`)).json().orders.map((order: any) => order.id)
+    // Deadlines first (oldest first), orders without a deadline last.
+    expect(await view('toShip')).toEqual(['ABC-1', 'SHIP-LATE', 'SHIP-OK', 'OLD-1', 'abc-2'])
+    expect(await view('late')).toEqual(['ABC-1', 'SHIP-LATE'])
+    expect(await view('shipped')).toEqual(['SHIP-DONE'])
   })
 })

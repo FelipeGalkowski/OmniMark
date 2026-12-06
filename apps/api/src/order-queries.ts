@@ -2,11 +2,9 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { activeMarketplaceAccounts } from './magalu-environment.js'
-import { csvHeader, csvRow, dashboardMetrics, MARKETPLACE_IDS, monthKey, ORDER_STATUSES, type ExportOrder } from './order-metrics.js'
+import { csvHeader, csvRow, dashboardMetrics, MARKETPLACE_FULFILLMENT, MARKETPLACE_IDS, monthKey, ORDER_STATUSES, type ExportOrder } from './order-metrics.js'
 
 const WEB_MARKETPLACE: Record<string, string> = { MERCADO_LIVRE: 'mercadolivre', MAGALU: 'magalu', AMAZON: 'amazon', SHOPEE: 'shopee' }
-// Shipped by the marketplace itself: nothing for the seller to dispatch.
-export const MARKETPLACE_FULFILLMENT = ['fulfillment', 'fulfilled_by_shopee']
 export const EXPORT_LIMIT = 20000
 const MAX_RANGE_DAYS = 1100
 
@@ -94,15 +92,44 @@ export function registerOrderQueries(app: FastifyInstance, db: PrismaClient, aut
     const query = shippingQuery.parse(req.query)
     const context = await scope(req, reply, query)
     if (!context) return reply
-    const accounts = { accountId: { in: context.accountIds } }
-    const awaiting: Prisma.OrderWhereInput = { ...accounts, status: 'paid', shippedAt: null, OR: [{ logisticType: null }, { logisticType: { notIn: MARKETPLACE_FULFILLMENT } }] }
+    const views = shippingViews(context.accountIds, query, new Date())
     const [orders, toShip, late, noDeadline, shipped] = await Promise.all([
-      db.order.count({ where: { ...accounts, orderedAt: { gte: query.from, lt: query.to } } }),
-      db.order.count({ where: awaiting }),
-      db.order.count({ where: { ...awaiting, shipBy: { lt: new Date() } } }),
-      db.order.count({ where: { ...awaiting, shipBy: null } }),
-      db.order.count({ where: { ...accounts, shippedAt: { gte: query.from, lt: query.to } } }),
+      db.order.count({ where: { accountId: { in: context.accountIds }, orderedAt: { gte: query.from, lt: query.to } } }),
+      db.order.count({ where: views.toShip.where }),
+      db.order.count({ where: views.late.where }),
+      db.order.count({ where: views.noDeadline.where }),
+      db.order.count({ where: views.shipped.where }),
     ])
     return { orders, toShip, late, noDeadline, shipped }
   })
+
+  // The orders behind each dispatch card, most urgent first.
+  app.get('/companies/:id/shipping/orders', { preHandler: authenticated }, async (req: any, reply) => {
+    const query = shippingListQuery.parse(req.query)
+    const context = await scope(req, reply, query)
+    if (!context) return reply
+    const view = shippingViews(context.accountIds, query, new Date())[query.view]
+    const [total, rows] = await Promise.all([
+      db.order.count({ where: view.where }),
+      db.order.findMany({ where: view.where, orderBy: view.orderBy, skip: (query.page - 1) * query.pageSize, take: query.pageSize, select: { snapshot: true, accountId: true } }),
+    ])
+    return { orders: rows.filter(row => row.snapshot).map(row => snapshotOf(row, context.companyId)), total, page: query.page, pageSize: query.pageSize }
+  })
+}
+
+export const SHIPPING_VIEWS = ['toShip', 'late', 'noDeadline', 'shipped'] as const
+const shippingListQuery = z.object({ from: instant, to: instant, ...scopeFilters, view: z.enum(SHIPPING_VIEWS).default('toShip'),
+  page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(50) }).refine(value => validRange(value.from, value.to), inPeriod)
+
+/** Dispatch views. "To ship": paid, not handed to the carrier and not shipped by the marketplace itself, whatever the order date. */
+export function shippingViews(accountIds: string[], period: { from: Date; to: Date }, now: Date) {
+  const accounts = { accountId: { in: accountIds } }
+  const awaiting: Prisma.OrderWhereInput = { ...accounts, status: 'paid', shippedAt: null, OR: [{ logisticType: null }, { logisticType: { notIn: MARKETPLACE_FULFILLMENT } }] }
+  const urgent: Prisma.OrderOrderByWithRelationInput[] = [{ shipBy: { sort: 'asc', nulls: 'last' } }, { orderedAt: 'asc' }, { externalId: 'asc' }]
+  return {
+    toShip: { where: awaiting, orderBy: urgent },
+    late: { where: { ...awaiting, shipBy: { lt: now } }, orderBy: urgent },
+    noDeadline: { where: { ...awaiting, shipBy: null }, orderBy: [{ orderedAt: 'asc' }, { externalId: 'asc' }] as Prisma.OrderOrderByWithRelationInput[] },
+    shipped: { where: { ...accounts, shippedAt: { gte: period.from, lt: period.to } }, orderBy: [{ shippedAt: 'desc' }, { externalId: 'desc' }] as Prisma.OrderOrderByWithRelationInput[] },
+  } satisfies Record<typeof SHIPPING_VIEWS[number], { where: Prisma.OrderWhereInput; orderBy: Prisma.OrderOrderByWithRelationInput[] }>
 }

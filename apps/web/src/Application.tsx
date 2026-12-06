@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import AnalyticsConsent from './AnalyticsConsent'
 import { trackScreen, trackEvent } from './analytics'
-import { ALL_ORDERS, DEFAULT_COMPANIES, INITIAL_ACCOUNTS, type Account, type Company, type Page } from './data'
+import { ALL_ORDERS, DEMO_NOW, DEFAULT_COMPANIES, INITIAL_ACCOUNTS, type Account, type Company, type Page } from './data'
 import { ThemeContext, type ThemeMode } from './theme'
 import { AuthContext, type User } from './auth'
 import { loadJSON, saveJSON } from './utils'
@@ -15,6 +15,7 @@ import VerifyEmailPage from './VerifyEmailPage'
 import OnboardingPage from './WelcomePage'
 import Overview from './Overview'
 import OrdersPage from './Orders'
+import ShippingPage from './Shipping'
 import AccountsPage from './Accounts'
 import MyAccountPage from './MyAccountPage'
 import { UserMenu, CompanySelector, CreateCompanyModal, ManageCompaniesModal } from './CompanyWidgets'
@@ -181,7 +182,7 @@ export default function App() {
   function openVerification(email: string) { setVerificationEmail(email); setAuthNotice(''); setAuthScreen('verify') }
   function backToLogin() { setResetToken(null); setError(''); setAuthScreen('login') }
   const demo = !!user?.isDemoUser
-  const source = useMemo(() => demo ? localSource(ALL_ORDERS, companyId) : dataVersion ? apiSource(companyId, dataVersion) : localSource([]), [demo, companyId, dataVersion])
+  const source = useMemo(() => demo ? localSource(ALL_ORDERS, companyId, () => DEMO_NOW) : dataVersion ? apiSource(companyId, dataVersion) : localSource([]), [demo, companyId, dataVersion])
   useEffect(() => {
     if (!ready) return
     if (!user) trackScreen(authScreen)
@@ -199,7 +200,7 @@ export default function App() {
           <span className="header-divider" />
           {company && <CompanySelector company={company} companies={companies} accounts={accounts} onSwitch={id => { setAccounts(demo ? accounts : []); setCompanyId(id); setError(''); setConnectionMessage('') }} onCreateOpen={() => setShowCreate(true)} onManageOpen={() => setShowManage(true)} />}
           <nav className="main-nav" aria-label="Navegação principal">
-            {([['overview', 'Visão Geral'], ['orders', 'Pedidos'], ['accounts', 'Contas']] as [Page, string][]).map(([id, label]) => <button key={id} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</button>)}
+            {([['overview', 'Visão Geral'], ['orders', 'Pedidos'], ['shipping', 'Expedição'], ['accounts', 'Contas']] as [Page, string][]).map(([id, label]) => <button key={id} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</button>)}
           </nav>
           <UserMenu user={user} mode={themeMode} onSetMode={setThemeMode} onAccount={() => setPage('myaccount')} onLogout={handleLogout} />
         </header>
@@ -207,7 +208,7 @@ export default function App() {
         <main className="app-content">
           {page === 'accounts' && connectionMessage && <div className={`app-alert app-alert--${connectionStatus}`} role={connectionStatus === 'error' ? 'alert' : 'status'}>{connectionMessage}<button aria-label="Dispensar aviso de conexão" onClick={() => setConnectionMessage('')} style={btnSec}>Fechar</button></div>}
           {error && !(page === 'orders' && accountRequest.status === 'error') && <div className="app-alert" role="alert">{error} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div>}
-          {loading ? <Spinner /> : companyError ? <div className="app-alert" role="alert">{companyError} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div> : page === 'myaccount' ? <MyAccountPage /> : !company ? <OnboardingPage user={user} onCreate={addCompany} /> : page === 'overview' ? <Overview dataReady={demo || accounts.some(account => account.companyId === company.id && account.active !== false && account.lastSync !== null)} accountsLoading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} accountsError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} key={company.id} companyId={company.id} accounts={accounts} source={source} onAccounts={() => setPage('accounts')} /> : page === 'orders' ? <OrdersPage loading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} loadError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} onRetry={() => setReloadKey(key => key + 1)} key={company.id} companyId={company.id} accounts={accounts} source={source} /> : <AccountsPage key={company.id} canEdit={company.canEdit} companyId={company.id} accounts={accounts} setAccounts={setAccounts} onDisconnected={() => { setConnectionMessage('Conta desconectada do OmniMark.'); if (!demo) setReloadKey(key => key + 1) }} />}
+          {loading ? <Spinner /> : companyError ? <div className="app-alert" role="alert">{companyError} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div> : page === 'myaccount' ? <MyAccountPage /> : !company ? <OnboardingPage user={user} onCreate={addCompany} /> : page === 'overview' ? <Overview dataReady={demo || accounts.some(account => account.companyId === company.id && account.active !== false && account.lastSync !== null)} accountsLoading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} accountsError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} key={company.id} companyId={company.id} accounts={accounts} source={source} onAccounts={() => setPage('accounts')} /> : page === 'orders' ? <OrdersPage loading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} loadError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} onRetry={() => setReloadKey(key => key + 1)} key={company.id} companyId={company.id} accounts={accounts} source={source} /> : page === 'shipping' ? <ShippingPage loading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} loadError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} onRetry={() => setReloadKey(key => key + 1)} key={company.id} companyId={company.id} accounts={accounts} source={source} /> : <AccountsPage key={company.id} canEdit={company.canEdit} companyId={company.id} accounts={accounts} setAccounts={setAccounts} onDisconnected={() => { setConnectionMessage('Conta desconectada do OmniMark.'); if (!demo) setReloadKey(key => key + 1) }} />}
         </main>
       </div>
       {showCreate && <CreateCompanyModal onClose={() => setShowCreate(false)} onCreate={addCompany} />}

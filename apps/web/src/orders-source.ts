@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { csvHeader, csvRow, dashboardMetrics, monthKey, type DashboardMetrics } from '../../api/src/order-metrics'
+import { csvHeader, csvRow, dashboardMetrics, MARKETPLACE_FULFILLMENT, monthKey, type DashboardMetrics } from '../../api/src/order-metrics'
 import { api, ApiError, orderFromApi, type OrderRecord } from './api'
 import type { MarketplaceId, Order, OrderStatus } from './data'
 
@@ -9,6 +9,10 @@ export type OrderQuery = OrderFilters & { page: number; pageSize: number }
 export type MetricsQuery = Selection & { from: Date; until: Date; previousFrom: Date; previousUntil: Date }
 export type OrderPage = { orders: Order[]; total: number; imported: number }
 export type Metrics = DashboardMetrics & { imported: number }
+export type ShippingView = 'toShip' | 'late' | 'noDeadline' | 'shipped'
+export type ShippingQuery = Selection & { from: Date; until: Date }
+export type ShippingSummary = { orders: number; toShip: number; late: number; noDeadline: number; shipped: number }
+export type ShippingPage = { orders: Order[]; total: number }
 
 /** Where the order screens read from: the API for real companies, memory for the demo. */
 export interface OrderSource {
@@ -17,6 +21,8 @@ export interface OrderSource {
   list(query: OrderQuery): OrderPage | Promise<OrderPage>
   metrics(query: MetricsQuery): Metrics | Promise<Metrics>
   exportCsv(filters: OrderFilters, accountName: (id: string) => string): Blob | Promise<Blob>
+  shippingSummary(query: ShippingQuery): ShippingSummary | Promise<ShippingSummary>
+  shippingOrders(query: ShippingQuery & { view: ShippingView; page: number; pageSize: number }): ShippingPage | Promise<ShippingPage>
 }
 
 export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
@@ -24,7 +30,7 @@ export const monthOf = (date: Date, timeZone = browserTimeZone()) => monthKey(da
 const csvBlob = (lines: string[]) => new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' })
 
 let instances = 0
-export function localSource(orders: Order[], companyId?: string): OrderSource {
+export function localSource(orders: Order[], companyId?: string, now = () => new Date()): OrderSource {
   const key = `local-${++instances}`
   const owned = orders.filter(order => !companyId || order.companyId === companyId)
   const inSelection = (order: Order, query: Selection) => query.accountIds.includes(order.accountId) && query.marketplaces.includes(order.marketplace)
@@ -49,6 +55,30 @@ export function localSource(orders: Order[], companyId?: string): OrderSource {
       const timeZone = browserTimeZone()
       return csvBlob([csvHeader(), ...matching(filters).map(order => csvRow(order, accountName(order.accountId), timeZone))])
     },
+    shippingSummary(query) {
+      const views = shippingViews(query)
+      return { orders: owned.filter(order => inSelection(order, query) && inPeriod(order, query.from, query.until)).length,
+        toShip: views.toShip.length, late: views.late.length, noDeadline: views.noDeadline.length, shipped: views.shipped.length }
+    },
+    shippingOrders(query) {
+      const found = shippingViews(query)[query.view]
+      return { orders: found.slice((query.page - 1) * query.pageSize, query.page * query.pageSize), total: found.length }
+    },
+  }
+  // Same rules and order as the API (order-queries.ts shippingViews).
+  function shippingViews(query: ShippingQuery) {
+    const at = (value: string | null | undefined) => value ? Date.parse(value) : null
+    const selected = owned.filter(order => inSelection(order, query))
+    const urgent = (a: Order, b: Order) => (at(a.operations?.shipBy) ?? Infinity) - (at(b.operations?.shipBy) ?? Infinity) || a.date.getTime() - b.date.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    const toShip = selected.filter(order => order.status === 'paid' && !order.operations?.shippedAt && !MARKETPLACE_FULFILLMENT.includes(order.operations?.logisticType ?? '')).sort(urgent)
+    const shippedAt = (order: Order) => at(order.operations?.shippedAt)
+    return {
+      toShip,
+      late: toShip.filter(order => (at(order.operations?.shipBy) ?? Infinity) < now().getTime()),
+      noDeadline: toShip.filter(order => !order.operations?.shipBy),
+      shipped: selected.filter(order => { const when = shippedAt(order); return when !== null && when >= query.from.getTime() && when < query.until.getTime() })
+        .sort((a, b) => shippedAt(b)! - shippedAt(a)! || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)),
+    }
   }
 }
 
@@ -56,6 +86,8 @@ function params(values: Record<string, string | number>) {
   return new URLSearchParams(Object.entries(values).map(([name, value]) => [name, String(value)])).toString()
 }
 const filterParams = (filters: OrderFilters) => ({ from: filters.from.toISOString(), to: filters.until.toISOString(), accounts: filters.accountIds.join(','), marketplaces: filters.marketplaces.join(','), statuses: filters.statuses.join(','), ...(filters.search.trim() ? { search: filters.search.trim() } : {}), timeZone: browserTimeZone() })
+
+const shippingParams = (query: ShippingQuery) => ({ from: query.from.toISOString(), to: query.until.toISOString(), accounts: query.accountIds.join(','), marketplaces: query.marketplaces.join(',') })
 
 export function apiSource(companyId: string, version: string): OrderSource {
   const base = `/companies/${companyId}`
@@ -67,6 +99,13 @@ export function apiSource(companyId: string, version: string): OrderSource {
     },
     metrics(query) {
       return api<Metrics>(`${base}/orders/metrics?${params({ from: query.from.toISOString(), to: query.until.toISOString(), previousFrom: query.previousFrom.toISOString(), previousTo: query.previousUntil.toISOString(), accounts: query.accountIds.join(','), marketplaces: query.marketplaces.join(','), timeZone: browserTimeZone() })}`)
+    },
+    shippingSummary(query) {
+      return api<ShippingSummary>(`${base}/shipping/summary?${params(shippingParams(query))}`)
+    },
+    async shippingOrders(query) {
+      const result = await api<{ orders: OrderRecord[]; total: number }>(`${base}/shipping/orders?${params({ ...shippingParams(query), view: query.view, page: query.page, pageSize: query.pageSize })}`)
+      return { total: result.total, orders: result.orders.map(orderFromApi) }
     },
     async exportCsv(filters) {
       let response: Response

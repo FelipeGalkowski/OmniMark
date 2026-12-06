@@ -45,8 +45,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run db:generate
-      - run: bash scripts/check-migrations.sh
-      - run: npx vitest run src/database.integration.test.ts
+      - run: |
+          set -o pipefail
+          bash scripts/check-migrations.sh | tee migrations.log
+          { echo '### Migrações'; echo '```'; cat migrations.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - run: |
+          set -o pipefail
+          npx vitest run src/database.integration.test.ts | tee integration.log
+          # A skipped suite (no database) must not pass as success.
+          grep -Eq 'Tests +[0-9]+ passed' integration.log && ! grep -q 'skipped' integration.log
+          { echo '### Testes de integração (PostgreSQL)'; echo '```'; grep -E 'Test Files|Tests' integration.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         working-directory: apps/api
         env:
           TEST_DATABASE_URL: postgresql://omnimark:ci_only@localhost:5432/fresh_check

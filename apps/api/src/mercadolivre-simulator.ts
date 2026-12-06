@@ -101,6 +101,19 @@ function shipmentStatus(order: Simulated, now: number) {
   return reached(order.paidAt, now) ? 'ready_to_ship' : 'pending'
 }
 
+/** A one-page PDF with plain ASCII lines, enough for a simulated label. */
+export function simplePdf(lines: string[]) {
+  const text = lines.map((line, index) => `BT /F1 12 Tf 40 ${800 - index * 18} Td (${line.replace(/[^\x20-\x7E]/g, '?').replace(/[()\\]/g, '\\$&')}) Tj ET`).join('\n')
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((body, index) => { const offset = pdf.length; pdf += `${index + 1} 0 obj\n${body}\nendobj\n`; return offset })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`
+  return pdf + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+}
+
 export function mercadoLivreSimulator(sellerId: string, clock: () => number = Date.now): typeof fetch {
   const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
   return (async (input: string | URL | Request) => {
@@ -134,7 +147,24 @@ export function mercadoLivreSimulator(sellerId: string, clock: () => number = Da
       if (shipment[2] === '/history') return respond([
         [order.paidAt, 'ready_to_ship', 'ready_to_print'], [order.shipping.shippedAt, 'shipped', null], [order.shipping.deliveredAt, 'delivered', null], [order.cancelledAt, 'cancelled', null],
       ].filter(([time]) => reached(time as number | undefined, now)).map(([time, status, substatus]) => ({ status, substatus, date: new Date(time as number).toISOString() })))
-      return respond({ id: Number(`4${order.id}`), status: shipmentStatus(order, now), logistic: { mode: 'me2', type: 'drop_off' } })
+      const status = shipmentStatus(order, now)
+      return respond({ id: Number(`4${order.id}`), status, substatus: status === 'ready_to_ship' ? 'ready_to_print' : null, logistic: { mode: 'me2', type: 'drop_off' } })
+    }
+    // Labels as /shipment_labels documents them: up to 50 ready_to_ship shipments per call, PDF or ZPL.
+    if (url.pathname === '/shipment_labels') {
+      const ids = (url.searchParams.get('shipment_ids') ?? '').split(',').filter(Boolean)
+      const format = url.searchParams.get('response_type')
+      if (!ids.length || ids.length > 50) return respond({ error: 'shipment_ids', message: 'Labels limit exceeded' }, 400)
+      if (format !== 'pdf' && format !== 'zpl2') return respond({ error: 'bad_request', message: 'invalid response_type' }, 400)
+      for (const id of ids) {
+        const order = /^4\d{13}$/.test(id) ? find(id.slice(1), now) : undefined
+        if (!order?.shipping) return respond({ message: 'Missing a valid shipment id value' }, 404)
+        if (shipmentStatus(order, now) !== 'ready_to_ship') return respond({ error: 'not_printable_status', message: 'Invalid status for printing labels' }, 400)
+      }
+      const lines = ['ETIQUETA SIMULADA - NAO E UMA ETIQUETA REAL', ...ids.map(id => `Envio ${id}`)]
+      return format === 'zpl2'
+        ? new Response(ids.map(id => `^XA^FO50,50^ADN,36,20^FDETIQUETA SIMULADA ${id}^FS^XZ`).join('\n'), { headers: { 'Content-Type': 'text/plain' } })
+        : new Response(simplePdf(lines), { headers: { 'Content-Type': 'application/pdf' } })
     }
     if (url.pathname === '/post-purchase/v1/claims/search') {
       const order = find(url.searchParams.get('order_id') ?? '', now)

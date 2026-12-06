@@ -7,6 +7,11 @@ export const ORDER_STATUSES = ['pending', 'paid', 'shipped', 'delivered', 'cance
 // Logistic types in which the marketplace itself ships: nothing for the seller to dispatch.
 export const MARKETPLACE_FULFILLMENT = ['fulfillment', 'fulfilled_by_shopee']
 export type MarketplaceKey = typeof MARKETPLACE_IDS[number]
+// Mercado Livre /shipment_labels: status ready_to_ship with substatus ready_to_print or printed (reprints allowed).
+export const LABEL_LIMIT = 50
+export function labelPrintable(shipment: { shipmentId?: string | null; shipmentStatus?: string | null; shipmentSubstatus?: string | null; logisticType?: string | null }) {
+  return !!shipment.shipmentId && shipment.shipmentStatus === 'ready_to_ship' && ['ready_to_print', 'printed'].includes(shipment.shipmentSubstatus ?? '') && !MARKETPLACE_FULFILLMENT.includes(shipment.logisticType ?? '')
+}
 export type OrderStatusKey = typeof ORDER_STATUSES[number]
 
 export type MetricOrder = {

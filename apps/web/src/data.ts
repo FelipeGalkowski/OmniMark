@@ -350,7 +350,7 @@ export const ALL_ORDERS: Order[] = generateOrders().map((order, index) => {
   const partial = order.status === 'delivered' && index % 13 === 0
   const requested = order.status === 'delivered' && !partial && index % 17 === 0
   const day = 86400000
-  const operations = order.status === 'paid' ? { logisticType: index % 3 === 0 ? 'cross_docking' : 'drop_off', shipBy: new Date(order.date.getTime() + 2 * day).toISOString(), shippedAt: null, shipmentSubstatus: 'ready_to_print' }
+  const operations = order.status === 'paid' ? { shipmentId: `DEMO-${order.id}`, shipmentStatus: 'ready_to_ship', shipmentSubstatus: 'ready_to_print', logisticType: index % 3 === 0 ? 'cross_docking' : 'drop_off', shipBy: new Date(order.date.getTime() + 2 * day).toISOString(), shippedAt: null }
     : order.status === 'shipped' || order.status === 'delivered' ? { logisticType: 'drop_off', shipBy: new Date(order.date.getTime() + 2 * day).toISOString(), shippedAt: new Date(order.date.getTime() + day).toISOString() } : null
   return { ...order, operations, financials: {
     paymentConfirmed, discount,

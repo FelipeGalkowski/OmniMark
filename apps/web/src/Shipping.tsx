@@ -3,7 +3,8 @@ import { useAuth } from './auth'
 import { trackEvent } from './analytics'
 import { DEMO_NOW, initialDateRange, MARKETPLACES, formatDate, formatDateTime, type Account, type MarketplaceId, type Order } from './data'
 import { AccountDropdown, DateRangePicker, EmptyState, MarketplaceDot, StatusBadge, btnSec } from './ui'
-import { useSourced, type OrderSource, type ShippingView } from './orders-source'
+import { downloadBlob, useSourced, type LabelFormat, type OrderSource, type ShippingView } from './orders-source'
+import { LABEL_LIMIT, labelPrintable } from '../../api/src/order-metrics'
 
 const PAGE_SIZE = 50
 const CARDS: { view: ShippingView | null; label: string; tip: string }[] = [
@@ -30,9 +31,11 @@ function deadline(order: Order, now: Date) {
   return { text: `${formatDate(due)}${dueDay === today ? ' · vence hoje' : ''}`, tone: dueDay === today ? 'var(--warning-text)' : 'var(--t2)' }
 }
 
-interface ShippingProps { companyId: string; accounts: Account[]; source: OrderSource; loading?: boolean; loadError?: boolean; onRetry?: () => void }
+interface ShippingProps { companyId: string; accounts: Account[]; source: OrderSource; canEdit?: boolean; loading?: boolean; loadError?: boolean; onRetry?: () => void }
+const selectionKey = (order: Order) => `${order.accountId}|${order.id}`
+const canPrint = (order: Order) => order.marketplace === 'mercadolivre' && labelPrintable(order.operations ?? {})
 
-export default function ShippingPage({ companyId, accounts, source, loading = false, loadError = false, onRetry }: ShippingProps) {
+export default function ShippingPage({ companyId, accounts, source, canEdit = true, loading = false, loadError = false, onRetry }: ShippingProps) {
   const { user } = useAuth()
   const defaults = useMemo(() => initialDateRange(user.isDemoUser), [user.isDemoUser])
   const now = user.isDemoUser ? DEMO_NOW : new Date()
@@ -42,6 +45,10 @@ export default function ShippingPage({ companyId, accounts, source, loading = fa
   const [selAccounts, setSelAccounts] = useState<string[] | null>(null)
   const [view, setView] = useState<ShippingView>('toShip')
   const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState<Map<string, Order>>(new Map())
+  const [format, setFormat] = useState<LabelFormat>('pdf')
+  const [printing, setPrinting] = useState(false)
+  const [labelMessage, setLabelMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const effectiveAccounts = (selAccounts ?? allAccountIds).filter(id => allAccountIds.includes(id))
   const marketplaces = MARKETPLACES.filter(m => companyAccounts.some(a => a.marketplace === m.id && a.status !== 'pending')).map(m => m.id) as MarketplaceId[]
 
@@ -52,7 +59,40 @@ export default function ShippingPage({ companyId, accounts, source, loading = fa
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const accountName = (id: string) => accounts.find(account => account.id === id)?.name ?? '—'
 
-  function choose(next: ShippingView) { trackEvent('filter_change', { screen: 'shipping', filter: 'status' }); setView(next); setPage(1) }
+  function choose(next: ShippingView) { trackEvent('filter_change', { screen: 'shipping', filter: 'status' }); setView(next); setPage(1); setSelected(new Map()) }
+  const selectable = canEdit && view !== 'shipped'
+  const printableOnPage = (list.data?.orders ?? []).filter(canPrint)
+  function toggle(order: Order) {
+    setLabelMessage(null)
+    setSelected(previous => { const next = new Map(previous); if (next.has(selectionKey(order))) next.delete(selectionKey(order)); else if (next.size < LABEL_LIMIT) next.set(selectionKey(order), order); return next })
+  }
+  function togglePage() {
+    setLabelMessage(null)
+    setSelected(previous => {
+      const next = new Map(previous)
+      if (printableOnPage.every(order => next.has(selectionKey(order)))) printableOnPage.forEach(order => next.delete(selectionKey(order)))
+      else for (const order of printableOnPage) if (next.size < LABEL_LIMIT) next.set(selectionKey(order), order)
+      return next
+    })
+  }
+  async function printLabels() {
+    setPrinting(true); setLabelMessage(null)
+    const groups = new Map<string, string[]>()
+    for (const order of selected.values()) groups.set(order.accountId, [...(groups.get(order.accountId) ?? []), order.id])
+    let done = 0
+    try {
+      for (const [accountId, orderIds] of groups) {
+        const blob = await source.labels(accountId, orderIds, format)
+        const extension = blob.type.includes('pdf') ? 'pdf' : blob.type.includes('zip') ? 'zip' : 'txt'
+        downloadBlob(blob, `etiquetas-${accountName(accountId).normalize('NFD').replace(/[^\w-]+/g, '-').toLowerCase()}.${extension}`)
+        done += orderIds.length
+      }
+      setSelected(new Map())
+      setLabelMessage({ tone: 'success', text: `Etiquetas de ${done} ${done === 1 ? 'pedido baixadas' : 'pedidos baixadas'}. O Mercado Livre passa a mostrar esses envios como "etiqueta impressa".` })
+    } catch (error) {
+      setLabelMessage({ tone: 'error', text: `${done ? `Etiquetas de ${done} pedidos baixadas. ` : ''}${(error as Error).message}` })
+    } finally { setPrinting(false) }
+  }
   function toggleAccount(id: string) {
     trackEvent('filter_change', { screen: 'shipping', filter: 'account' })
     setSelAccounts(p => (p ?? allAccountIds).includes(id) ? (p ?? allAccountIds).filter(x => x !== id) : [...(p ?? allAccountIds), id]); setPage(1)
@@ -93,12 +133,26 @@ export default function ShippingPage({ companyId, accounts, source, loading = fa
         {summary.data.noDeadline.toLocaleString('pt-BR')} pedidos a enviar sem prazo informado pelo marketplace. <button onClick={() => choose('noDeadline')} style={{ ...btnSec, fontSize: 12, padding: '3px 10px' }} aria-pressed={view === 'noDeadline'}>Ver</button>
       </div>}
 
+      {selectable && <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12, color: 'var(--t3)' }}>
+        <span><strong style={{ color: 'var(--t1)' }}>{selected.size}</strong> de até {LABEL_LIMIT} pedidos selecionados para etiqueta</span>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>Formato
+          <select aria-label="Formato da etiqueta" value={format} onChange={event => setFormat(event.target.value as LabelFormat)} style={{ ...btnSec, fontSize: 12, padding: '4px 8px' }}>
+            <option value="pdf">PDF (impressora comum)</option>
+            <option value="zpl2">ZPL (impressora térmica Zebra)</option>
+          </select>
+        </label>
+        <button onClick={printLabels} disabled={!selected.size || printing} style={{ ...btnSec, fontSize: 12, padding: '5px 12px', opacity: !selected.size || printing ? 0.5 : 1 }}>{printing ? 'Gerando etiquetas…' : 'Baixar etiquetas'}</button>
+        <span>Etiquetas disponíveis para Mercado Livre com envio pronto para despacho. Magalu e Shopee ainda não.</span>
+      </div>}
+      {labelMessage && <div className={`app-alert app-alert--${labelMessage.tone}`} role={labelMessage.tone === 'error' ? 'alert' : 'status'}>{labelMessage.text}</div>}
+
       {!list.data && list.loading ? <div role="status"><EmptyState icon="clock" title="Carregando pedidos" desc="Consultando os envios." /></div>
       : total === 0 ? <EmptyState icon="orders" title={view === 'late' ? 'Nenhum pedido em atraso' : view === 'shipped' ? 'Nenhum envio no período' : 'Nenhum pedido a enviar'} desc={view === 'shipped' ? 'Ajuste o período para ver outros envios.' : 'Os pedidos pagos aguardando despacho aparecem aqui.'} />
       : <div style={{ background: 'var(--sf)', border: '1px solid var(--bd)', borderRadius: 14, overflow: 'auto' }}>
           <table aria-label="Pedidos da expedição" style={{ minWidth: 900, width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
             <thead>
               <tr style={{ background: 'var(--sf2)', borderBottom: '1px solid var(--bd)' }}>
+                {selectable && <th style={{ padding: '10px 14px', width: 32 }}><input type="checkbox" aria-label="Selecionar etiquetas desta página" disabled={!printableOnPage.length} checked={!!printableOnPage.length && printableOnPage.every(order => selected.has(selectionKey(order)))} onChange={togglePage} /></th>}
                 {['Nº Pedido', 'Canal', 'Conta', 'Data', view === 'shipped' ? 'Enviado em' : 'Prazo de envio', 'Logística', 'Envio', 'Itens', 'Situação'].map(h => <th key={h} style={{ padding: '10px 14px', textAlign: 'left', fontSize: 11, fontWeight: 700, color: 'var(--t3)', textTransform: 'uppercase', letterSpacing: '0.05em', whiteSpace: 'nowrap' }}>{h}</th>)}
               </tr>
             </thead>
@@ -110,6 +164,7 @@ export default function ShippingPage({ companyId, accounts, source, loading = fa
                 const shipment = operations?.shipmentSubstatus ? SUBSTATUS[operations.shipmentSubstatus] ?? operations.shipmentSubstatus : operations?.shipmentStatus ?? '—'
                 return (
                   <tr key={`${order.accountId}-${order.id}`} style={{ borderBottom: index < list.data!.orders.length - 1 ? '1px solid var(--bd)' : 'none', verticalAlign: 'top' }}>
+                    {selectable && <td style={{ padding: '12px 14px' }}><input type="checkbox" aria-label={`Selecionar etiqueta do pedido ${order.id}`} disabled={!canPrint(order) || (!selected.has(selectionKey(order)) && selected.size >= LABEL_LIMIT)} title={canPrint(order) ? undefined : 'Etiqueta indisponível para este envio'} checked={selected.has(selectionKey(order))} onChange={() => toggle(order)} /></td>}
                     <td style={{ padding: '12px 14px', fontFamily: "'JetBrains Mono',monospace", fontSize: 12, color: 'var(--t2)', whiteSpace: 'nowrap' }}>{order.id}</td>
                     <td style={{ padding: '12px 14px' }}><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><MarketplaceDot id={order.marketplace} />{MARKETPLACES.find(m => m.id === order.marketplace)?.label}</div></td>
                     <td style={{ padding: '12px 14px', color: 'var(--t2)', whiteSpace: 'nowrap' }}>{accountName(order.accountId)}</td>

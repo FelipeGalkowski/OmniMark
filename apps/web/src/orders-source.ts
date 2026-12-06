@@ -13,6 +13,7 @@ export type ShippingView = 'toShip' | 'late' | 'noDeadline' | 'shipped'
 export type ShippingQuery = Selection & { from: Date; until: Date }
 export type ShippingSummary = { orders: number; toShip: number; late: number; noDeadline: number; shipped: number }
 export type ShippingPage = { orders: Order[]; total: number }
+export type LabelFormat = 'pdf' | 'zpl2'
 
 /** Where the order screens read from: the API for real companies, memory for the demo. */
 export interface OrderSource {
@@ -23,6 +24,8 @@ export interface OrderSource {
   exportCsv(filters: OrderFilters, accountName: (id: string) => string): Blob | Promise<Blob>
   shippingSummary(query: ShippingQuery): ShippingSummary | Promise<ShippingSummary>
   shippingOrders(query: ShippingQuery & { view: ShippingView; page: number; pageSize: number }): ShippingPage | Promise<ShippingPage>
+  /** Mercado Livre labels of up to 50 orders of one account. Printing marks them as printed in Mercado Livre. */
+  labels(accountId: string, orderIds: string[], format: LabelFormat): Promise<Blob>
 }
 
 export const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
@@ -59,6 +62,10 @@ export function localSource(orders: Order[], companyId?: string, now = () => new
       const views = shippingViews(query)
       return { orders: owned.filter(order => inSelection(order, query) && inPeriod(order, query.from, query.until)).length,
         toShip: views.toShip.length, late: views.late.length, noDeadline: views.noDeadline.length, shipped: views.shipped.length }
+    },
+    async labels(_accountId, orderIds, format) {
+      const text = ['Etiqueta de demonstração: nenhuma etiqueta real é gerada.', ...orderIds.map(id => `Pedido ${id}`)].join('\n')
+      return new Blob([text], { type: format === 'pdf' ? 'text/plain;charset=utf-8' : 'text/plain' })
     },
     shippingOrders(query) {
       const found = shippingViews(query)[query.view]
@@ -106,6 +113,13 @@ export function apiSource(companyId: string, version: string): OrderSource {
     async shippingOrders(query) {
       const result = await api<{ orders: OrderRecord[]; total: number }>(`${base}/shipping/orders?${params({ ...shippingParams(query), view: query.view, page: query.page, pageSize: query.pageSize })}`)
       return { total: result.total, orders: result.orders.map(orderFromApi) }
+    },
+    async labels(accountId, orderIds, format) {
+      let response: Response
+      try { response = await fetch(`/api${base}/shipping/labels`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountId, orderIds, format }) }) }
+      catch { throw new ApiError('Não foi possível acessar o servidor. Verifique sua conexão e tente novamente.', 0) }
+      if (!response.ok) throw new ApiError((await response.json().catch(() => null))?.error ?? 'Não foi possível gerar as etiquetas.', response.status)
+      return response.blob()
     },
     async exportCsv(filters) {
       let response: Response

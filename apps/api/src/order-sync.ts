@@ -222,6 +222,25 @@ export async function readAllOrders(get: (path: string) => Promise<unknown>, sel
   return [...records.values()]
 }
 
+type Tokens = { accessToken: string; refreshToken: string }
+/** Renews the Mercado Livre token and stores it only if nobody else changed the credential meanwhile. */
+export async function renewMercadoLivreToken(db: Pick<PrismaClient, 'marketplaceCredential'>, request: typeof fetch, account: { id: string; externalId: string }, tokens: Tokens, currentCipher: string, guard: Prisma.MarketplaceCredentialWhereInput = {}) {
+  if (!process.env.ML_CLIENT_ID || !process.env.SECRET_KEY_ML) throw new SyncError(503, 'Credenciais da aplicação não configuradas no servidor.')
+  const response = await request('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', client_id: process.env.ML_CLIENT_ID, client_secret: process.env.SECRET_KEY_ML, refresh_token: tokens.refreshToken }), signal: AbortSignal.timeout(20000) })
+  if (!response.ok) {
+    const failure = await response.json().catch(() => ({})) as { error?: string }
+    const expired = failure.error === 'invalid_grant' || response.status === 401
+    throw new SyncError(expired ? 409 : 502, expired ? 'A autorização expirou ou foi revogada. Reconecte a conta.' : 'O Mercado Livre não permitiu renovar a autorização. Tente novamente.', expired)
+  }
+  const result = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive(), user_id: identifier }).parse(await response.json())
+  if (result.user_id !== account.externalId) throw new SyncError(502, 'A identidade da autorização não corresponde à conta.')
+  const renewed = { accessToken: result.access_token, refreshToken: result.refresh_token }
+  const cipher = vault(process.env.TOKEN_ENCRYPTION_KEY ?? '').seal(JSON.stringify(renewed))
+  const saved = await db.marketplaceCredential.updateMany({ where: { accountId: account.id, tokenCipher: currentCipher, ...guard }, data: { tokenCipher: cipher, expiresAt: new Date(Date.now() + result.expires_in * 1000) } })
+  if (!saved.count) throw new SyncError(409, 'A autorização foi alterada durante a sincronização. Tente novamente.')
+  return { tokens: renewed, cipher }
+}
+
 export async function syncAccount(db: PrismaClient, accountId: string, request: typeof fetch = fetch, execution?: SyncExecution) {
   const lock = execution?.lease ?? randomUUID()
   if (!execution) {
@@ -237,20 +256,7 @@ export async function syncAccount(db: PrismaClient, accountId: string, request: 
     let tokens = z.object({ accessToken: z.string(), refreshToken: z.string() }).parse(JSON.parse(crypt.open(account.credentials.tokenCipher)))
     let credentialCipher = account.credentials.tokenCipher
     async function refresh() {
-      if (!process.env.ML_CLIENT_ID || !process.env.SECRET_KEY_ML) throw new SyncError(503, 'Credenciais da aplicação não configuradas no servidor.')
-      const response = await request('https://api.mercadolibre.com/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', client_id: process.env.ML_CLIENT_ID, client_secret: process.env.SECRET_KEY_ML, refresh_token: tokens.refreshToken }), signal: AbortSignal.timeout(20000) })
-      if (!response.ok) {
-        const failure = await response.json().catch(() => ({})) as { error?: string }
-        const expired = failure.error === 'invalid_grant' || response.status === 401
-        throw new SyncError(expired ? 409 : 502, expired ? 'A autorização expirou ou foi revogada. Reconecte a conta.' : 'O Mercado Livre não permitiu renovar a autorização. Tente novamente.', expired)
-      }
-      const result = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1), expires_in: z.number().positive(), user_id: identifier }).parse(await response.json())
-      if (result.user_id !== account.externalId) throw new SyncError(502, 'A identidade da autorização não corresponde à conta.')
-      tokens = { accessToken: result.access_token, refreshToken: result.refresh_token }
-      const cipher = crypt.seal(JSON.stringify(tokens))
-      const saved = await db.marketplaceCredential.updateMany({ where: { accountId, tokenCipher: credentialCipher, ...(execution ? { account: { syncLock: lock } } : {}) }, data: { tokenCipher: cipher, expiresAt: new Date(Date.now() + result.expires_in * 1000) } })
-      if (!saved.count) throw new SyncError(409, 'A autorização foi alterada durante a sincronização. Tente novamente.')
-      credentialCipher = cipher
+      ({ tokens, cipher: credentialCipher } = await renewMercadoLivreToken(db, request, account, tokens, credentialCipher, execution ? { account: { syncLock: lock } } : {}))
     }
     // Renew ahead of the 5-minute sync interval so stage utilities never find an expired token between runs.
     if (account.credentials.expiresAt.getTime() <= Date.now() + 7 * 60_000) await refresh()

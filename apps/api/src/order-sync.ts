@@ -4,7 +4,6 @@ import type { PrismaClient, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { vault } from './mercadolivre.js'
 import type { SyncExecution } from './sync-contract.js'
-import { activeMarketplaceAccounts } from './magalu-environment.js'
 import { emptyOperations, saveOrders, storedSnapshots, type OrderOperations } from './order-store.js'
 
 const identifier = z.union([z.number().int().nonnegative().safe(), z.string().regex(/^\d+$/)]).transform(String)
@@ -381,16 +380,6 @@ export async function syncAccount(db: PrismaClient, accountId: string, request: 
 }
 
 export function registerOrderSync(app: FastifyInstance, db: PrismaClient, authenticated: any, origin: string, scheduler?: { enqueue(accountId: string): Promise<void> }) {
-  app.get('/companies/:id/orders', { preHandler: authenticated }, async (req: any, reply) => {
-    const { id } = z.object({ id: z.string().uuid() }).parse(req.params)
-    const member = await db.companyMember.findUnique({ where: { userId_companyId: { userId: req.currentUser.id, companyId: id } } })
-    if (!member) return reply.code(404).send({ error: 'Empresa não encontrada.' })
-    const accountScope = { companyId: id, ...activeMarketplaceAccounts() }
-    const accounts = await db.marketplaceAccount.findMany({ where: accountScope, select: { id: true, marketplace: true, lastSyncAt: true, syncFrom: true, syncTo: true } })
-    const rows = await db.order.findMany({ where: { account: accountScope }, select: { snapshot: true, accountId: true }, orderBy: { orderedAt: 'desc' } })
-    reply.header('Cache-Control', 'no-store')
-    return { orders: rows.filter(row => row.snapshot).map(row => ({ ...(row.snapshot as object), companyId: id, accountId: row.accountId })), coverage: accounts }
-  })
   app.post('/companies/:id/accounts/:accountId/sync', { preHandler: authenticated }, async (req: any, reply) => {
     if (req.headers.origin !== origin) return reply.code(403).send({ error: 'Origem não permitida.' })
     const { id, accountId } = z.object({ id: z.string().uuid(), accountId: z.string().uuid() }).parse(req.params)

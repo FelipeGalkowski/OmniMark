@@ -16,6 +16,7 @@ import { registerOrderSync } from './order-sync.js'
 import { orderSyncAdapters } from './sync-adapters.js'
 import { createSyncService, registerSyncWorker } from './sync-service.js'
 import { registerAccounts } from './accounts.js'
+import { registerOrderQueries } from './order-queries.js'
 import { registerWeb, rewriteApiUrl } from './web.js'
 import { registerOriginGuard } from './origin-guard.js'
 
@@ -90,6 +91,7 @@ registerShopee(app, db, authenticated, cookieName, origin)
 registerLegalPages(app)
 registerOrderSync(app, db, authenticated, origin, syncService)
 registerAccounts(app, db, authenticated, origin)
+registerOrderQueries(app, db, authenticated)
 if (process.env.SERVE_WEB === 'true') await registerWeb(app, process.env.WEB_DIST_PATH ?? '../web/dist')
 app.addHook('onClose', async () => { await db.$disconnect() })
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => { void app.close() })

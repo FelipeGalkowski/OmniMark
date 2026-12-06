@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import AnalyticsConsent from './AnalyticsConsent'
 import { trackScreen, trackEvent } from './analytics'
-import { ALL_ORDERS, DEFAULT_COMPANIES, INITIAL_ACCOUNTS, type Account, type Company, type Page, type Order } from './data'
+import { ALL_ORDERS, DEFAULT_COMPANIES, INITIAL_ACCOUNTS, type Account, type Company, type Page } from './data'
 import { ThemeContext, type ThemeMode } from './theme'
 import { AuthContext, type User } from './auth'
 import { loadJSON, saveJSON } from './utils'
-import { api, ApiError, accountFromApi, orderFromApi, companyFromApi, companyPayload, createCompany, type AccountRecord, type OrderRecord, type CompanyRecord, type UserRecord } from './api'
+import { api, ApiError, accountFromApi, companyFromApi, companyPayload, createCompany, type AccountRecord, type CompanyRecord, type UserRecord } from './api'
+import { apiSource, localSource } from './orders-source'
 import { Spinner, btnSec } from './ui'
 import LoginPage from './LoginPage'
 import SignupPage from './SignupPage'
@@ -32,7 +33,8 @@ export default function App() {
   const [authNotice, setAuthNotice] = useState('')
   const [companies, setCompanies] = useState<Company[]>([])
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
+  // Changes when any account finishes a sync, so the order screens read again; empty until the first sync.
+  const [dataVersion, setDataVersion] = useState('')
   const [accountRequest, setAccountRequest] = useState({ companyId: '', status: 'loading' })
   const [companyId, setCompanyId] = useState('')
   const [page, setPage] = useState<Page>('overview')
@@ -111,22 +113,18 @@ export default function App() {
     if (!user || user.isDemoUser || !companyId) return
     const controller = new AbortController()
     const version = ++requestVersion.current
-    setAccounts([]); setOrders([]); setError('')
+    setAccounts([]); setDataVersion(''); setError('')
     setAccountRequest({ companyId, status: 'loading' })
     let inFlight = false
-    let ordersVersion = ''
     async function refresh() {
       if (inFlight || controller.signal.aborted) return
       inFlight = true
       try {
         const records = await api<AccountRecord[]>(`/companies/${companyId}/accounts`, { signal: controller.signal })
-        const signature = JSON.stringify(records.map(record => [record.id, record.lastSyncAt]))
-        const result = signature !== ordersVersion ? records.some(record => record.lastSyncAt)
-          ? await api<{ orders: OrderRecord[] }>(`/companies/${companyId}/orders`, { signal: controller.signal }) : { orders: [] } : null
+        const signature = records.some(record => record.lastSyncAt) ? JSON.stringify(records.map(record => [record.id, record.lastSyncAt])) : ''
         if (version === requestVersion.current) {
           setAccounts(records.map(record => accountFromApi(record, companyId)))
-          if (result) setOrders(result.orders.map(orderFromApi))
-          ordersVersion = signature
+          setDataVersion(signature)
           setError('')
           setAccountRequest({ companyId, status: 'ready' })
         }
@@ -146,7 +144,7 @@ export default function App() {
     setConnectionMessage('')
     trackEvent(next.isDemoUser ? 'demo_start' : 'login')
     requestVersion.current++
-    setOrders([])
+    setDataVersion('')
     setUser(next); setError(''); setAuthNotice(''); setCompanyError(''); setPage('overview')
     setCompanies(next.isDemoUser ? DEFAULT_COMPANIES.map(company => ({ ...company })) : [])
     setAccounts(next.isDemoUser ? INITIAL_ACCOUNTS.map(account => ({ ...account })) : [])
@@ -160,7 +158,7 @@ export default function App() {
       if (!(failure instanceof ApiError && failure.status === 401)) { setError((failure as Error).message); return }
     }
     requestVersion.current++
-    setUser(null); setCompanies([]); setAccounts([]); setOrders([]); setCompanyId(''); setLoading(false)
+    setUser(null); setCompanies([]); setAccounts([]); setDataVersion(''); setCompanyId(''); setLoading(false)
     setError(''); setCompanyError(''); setConnectionMessage(''); setShowCreate(false); setShowManage(false); setAuthScreen('login'); setPage('overview')
   }
   async function updateUser(updates: { name: string }) {
@@ -183,6 +181,7 @@ export default function App() {
   function openVerification(email: string) { setVerificationEmail(email); setAuthNotice(''); setAuthScreen('verify') }
   function backToLogin() { setResetToken(null); setError(''); setAuthScreen('login') }
   const demo = !!user?.isDemoUser
+  const source = useMemo(() => demo ? localSource(ALL_ORDERS, companyId) : dataVersion ? apiSource(companyId, dataVersion) : localSource([]), [demo, companyId, dataVersion])
   useEffect(() => {
     if (!ready) return
     if (!user) trackScreen(authScreen)
@@ -208,7 +207,7 @@ export default function App() {
         <main className="app-content">
           {page === 'accounts' && connectionMessage && <div className={`app-alert app-alert--${connectionStatus}`} role={connectionStatus === 'error' ? 'alert' : 'status'}>{connectionMessage}<button aria-label="Dispensar aviso de conexão" onClick={() => setConnectionMessage('')} style={btnSec}>Fechar</button></div>}
           {error && !(page === 'orders' && accountRequest.status === 'error') && <div className="app-alert" role="alert">{error} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div>}
-          {loading ? <Spinner /> : companyError ? <div className="app-alert" role="alert">{companyError} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div> : page === 'myaccount' ? <MyAccountPage /> : !company ? <OnboardingPage user={user} onCreate={addCompany} /> : page === 'overview' ? <Overview dataReady={demo || accounts.some(account => account.companyId === company.id && account.active !== false && account.lastSync !== null)} accountsLoading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} accountsError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} key={company.id} companyId={company.id} accounts={accounts} orders={demo ? ALL_ORDERS : orders.filter(order => order.companyId === company.id)} onAccounts={() => setPage('accounts')} /> : page === 'orders' ? <OrdersPage loading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} loadError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} onRetry={() => setReloadKey(key => key + 1)} key={company.id} companyId={company.id} accounts={accounts} orders={demo ? ALL_ORDERS : orders.filter(order => order.companyId === company.id)} /> : <AccountsPage key={company.id} canEdit={company.canEdit} companyId={company.id} accounts={accounts} setAccounts={setAccounts} onDisconnected={id => { setOrders(previous => previous.filter(order => order.accountId !== id)); setConnectionMessage('Conta desconectada do OmniMark.'); if (!demo) setReloadKey(key => key + 1) }} />}
+          {loading ? <Spinner /> : companyError ? <div className="app-alert" role="alert">{companyError} <button style={btnSec} onClick={() => setReloadKey(key => key + 1)}>Tentar novamente</button></div> : page === 'myaccount' ? <MyAccountPage /> : !company ? <OnboardingPage user={user} onCreate={addCompany} /> : page === 'overview' ? <Overview dataReady={demo || accounts.some(account => account.companyId === company.id && account.active !== false && account.lastSync !== null)} accountsLoading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} accountsError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} key={company.id} companyId={company.id} accounts={accounts} source={source} onAccounts={() => setPage('accounts')} /> : page === 'orders' ? <OrdersPage loading={!demo && (accountRequest.companyId !== company.id || accountRequest.status === 'loading')} loadError={!demo && accountRequest.companyId === company.id && accountRequest.status === 'error'} onRetry={() => setReloadKey(key => key + 1)} key={company.id} companyId={company.id} accounts={accounts} source={source} /> : <AccountsPage key={company.id} canEdit={company.canEdit} companyId={company.id} accounts={accounts} setAccounts={setAccounts} onDisconnected={() => { setConnectionMessage('Conta desconectada do OmniMark.'); if (!demo) setReloadKey(key => key + 1) }} />}
         </main>
       </div>
       {showCreate && <CreateCompanyModal onClose={() => setShowCreate(false)} onCreate={addCompany} />}

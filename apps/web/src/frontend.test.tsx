@@ -5,8 +5,15 @@ import Application from './Application'
 import LoginPage from './LoginPage'
 import SignupPage from './SignupPage'
 import { CreateCompanyModal, ManageCompaniesModal } from './CompanyWidgets'
+import { dashboardMetrics } from '../../api/src/order-metrics'
+import { monthOf } from './orders-source'
 
 const user = { id: 'user-real', name: 'Pessoa de teste', email: 'pessoa@example.invalid' }
+// Serves the order screens from a list, with the same rules the API applies.
+function ordersResponse(path: string, orders: any[]) {
+  if (path.includes('/orders/metrics')) return { body: { ...dashboardMetrics(orders, [], ['mercadolivre'], () => monthOf(new Date())), imported: orders.length } }
+  return { body: { orders, total: orders.length, imported: orders.length } }
+}
 function mockFetch(handler: (path: string, init?: RequestInit) => { status?: number; body: unknown }) {
   const mock = vi.fn(async (path: string, init?: RequestInit) => {
     const result = path === '/api/integrations/magalu/environment' ? { body: { environment: 'PRODUCTION' } } : handler(path, init)
@@ -115,7 +122,7 @@ describe('Frontend integrado', () => {
       if (path === '/api/companies') return { body: [{ id: 'company-real', name: 'Empresa real', role: 'OWNER' }] }
       if (path.endsWith('/account-real') && init?.method === 'PATCH') { label = JSON.parse(init.body as string).name; return { body: { id: 'account-real', name: label } } }
       if (path.endsWith('/accounts')) return { body: [{ id: 'account-real', marketplace: 'MERCADO_LIVRE', label, status: 'CONNECTED', lastSyncAt: new Date().toISOString() }] }
-      if (path.endsWith('/orders')) return { body: { orders: [{ id: '123456', companyId: 'company-real', accountId: 'account-real', marketplace: 'mercadolivre', date: new Date().toISOString(), status: 'paid', items: [{ name: 'Produto importado', qty: 1, unitPrice: 50 }], shipping: 0, shippingKnown: true, financials: { paymentConfirmed: true, discount: 0, productsTotal: 50, refunds: [], returns: [], returnsKnown: false } }] } }
+      if (path.includes('/orders')) return ordersResponse(path, [{ id: '123456', companyId: 'company-real', accountId: 'account-real', marketplace: 'mercadolivre', date: new Date().toISOString(), status: 'paid', items: [{ name: 'Produto importado', qty: 1, unitPrice: 50 }], shipping: 0, shippingKnown: true, financials: { paymentConfirmed: true, discount: 0, productsTotal: 50, refunds: [], returns: [], returnsKnown: false } }])
       throw new Error(`Unexpected request: ${path}`)
     })
     render(<Application />)
@@ -128,7 +135,7 @@ describe('Frontend integrado', () => {
     await action.click(screen.getByRole('button', { name: 'Salvar nome' }))
     await screen.findByText('Loja organizada')
     expect(fetch.mock.calls.some(([path]) => path.endsWith('/sync'))).toBe(false)
-    await waitFor(() => expect(fetch.mock.calls.some(([path]) => path.endsWith('/orders'))).toBe(true))
+    await waitFor(() => expect(fetch.mock.calls.some(([path]) => path.includes('/orders/metrics'))).toBe(true))
     await action.click(screen.getByRole('button', { name: 'Pedidos' }))
     await screen.findByText('123456')
     expect(screen.queryByText(/Dados fictícios/)).toBeNull()
@@ -140,7 +147,7 @@ describe('Frontend integrado', () => {
       if (path === '/api/auth/me') return { body: { user } }
       if (path === '/api/companies') return { body: [{ id: 'company-real', name: 'Empresa real', role: 'OWNER' }] }
       if (path.endsWith('/accounts')) return { body: [{ id: 'account-real', marketplace: 'MERCADO_LIVRE', label: 'Loja', status: 'CONNECTED', lastSyncAt: synced ? '2026-10-21T15:00:00Z' : null }] }
-      if (path.endsWith('/orders')) return { body: { orders: [{ id: 'automatic-123', companyId: 'company-real', accountId: 'account-real', marketplace: 'mercadolivre', date: new Date().toISOString(), status: 'paid', items: [{ name: 'Importado automaticamente', qty: 1, unitPrice: 50 }], shipping: 0, financials: { paymentConfirmed: true, discount: 0, refunds: [], returns: [] } }] } }
+      if (path.includes('/orders')) return ordersResponse(path, [{ id: 'automatic-123', companyId: 'company-real', accountId: 'account-real', marketplace: 'mercadolivre', date: new Date().toISOString(), status: 'paid', items: [{ name: 'Importado automaticamente', qty: 1, unitPrice: 50 }], shipping: 0, financials: { paymentConfirmed: true, discount: 0, refunds: [], returns: [] } }])
       throw new Error(`Unexpected request: ${path}`)
     })
     render(<Application />)
@@ -148,9 +155,9 @@ describe('Frontend integrado', () => {
     const tick = interval.mock.calls.find(([, delay]) => delay === 15000)![0] as () => void
     synced = true
     await act(async () => { tick() })
-    await waitFor(() => expect(fetch.mock.calls.filter(([path]) => path.endsWith('/orders'))).toHaveLength(1))
+    await waitFor(() => expect(fetch.mock.calls.filter(([path]) => path.includes('/orders/metrics'))).toHaveLength(1))
     await act(async () => { tick() })
-    expect(fetch.mock.calls.filter(([path]) => path.endsWith('/orders'))).toHaveLength(1)
+    expect(fetch.mock.calls.filter(([path]) => path.includes('/orders/metrics'))).toHaveLength(1)
     expect(fetch.mock.calls.some(([path]) => path.endsWith('/sync'))).toBe(false)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Pedidos' }))
     await screen.findByText('automatic-123')

@@ -1,9 +1,10 @@
 import { Icon } from './Icon'
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { useAuth } from "./auth"
 import { trackEvent, type AnalyticsEvents } from "./analytics"
 import { orderSale, confirmedRefunds } from './kpis'
 import Dialog from './Dialog'
+import { downloadBlob, useSourced, type OrderFilters, type OrderSource } from './orders-source'
 import {
   initialDateRange, MARKETPLACES, ALL_STATUSES, STATUS_CONFIG,
   orderItemsTotal,
@@ -20,13 +21,13 @@ const PAGE_SIZE    = 20
 interface OrdersPageProps {
   companyId: string
   accounts: Account[]
-  orders: Order[]
+  source: OrderSource
   loading?: boolean
   loadError?: boolean
   onRetry?: () => void
 }
 
-export default function OrdersPage({ companyId, accounts, orders, loading = false, loadError = false, onRetry }: OrdersPageProps) {
+export default function OrdersPage({ companyId, accounts, source, loading = false, loadError = false, onRetry }: OrdersPageProps) {
   const { user } = useAuth()
   const defaults = useMemo(() => initialDateRange(user.isDemoUser), [user.isDemoUser])
   const companyAccounts = accounts.filter(a => a.companyId === companyId && a.active !== false)
@@ -39,8 +40,12 @@ export default function OrdersPage({ companyId, accounts, orders, loading = fals
   const [search,        setSearch]        = useState("")
   const [page,          setPage]          = useState(1)
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
+  const [exporting,     setExporting]     = useState(false)
+  const [exportError,   setExportError]   = useState("")
 
   const effectiveAccounts = (selAccounts ?? allAccountIds).filter(id => allAccountIds.includes(id))
+  const availableMarkets  = MARKETPLACES.filter(m => companyAccounts.some(a => a.marketplace === m.id && a.status !== 'pending'))
+  const effectiveMarkets  = selMarkets.filter(id => availableMarkets.some(m => m.id === id))
 
   const filterUsed = (filter: AnalyticsEvents['filter_change']['filter']) => trackEvent('filter_change', { screen: 'orders', filter })
   function toggleMarket(id: MarketplaceId)  { filterUsed('marketplace'); setSelMarkets(p => p.includes(id) ? (p.length>1?p.filter(x=>x!==id):p) : [...p,id]); setPage(1) }
@@ -57,27 +62,37 @@ export default function OrdersPage({ companyId, accounts, orders, loading = fals
     setPage(1)
   }
 
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase()
-    return orders.filter(o =>
-      o.companyId === companyId &&
-      (effectiveAccounts.includes(o.accountId)) &&
-      selMarkets.includes(o.marketplace) &&
-      selStatuses.includes(o.status) &&
-      o.date >= dateRange.from &&
-      o.date < new Date(dateRange.to.getFullYear(), dateRange.to.getMonth(), dateRange.to.getDate() + 1) &&
-      (term === "" || o.id.toLowerCase().includes(term))
-    )
-  }, [orders, companyId, effectiveAccounts, selMarkets, selStatuses, dateRange, search])
-
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const filters: OrderFilters = {
+    accountIds: effectiveAccounts, marketplaces: effectiveMarkets, statuses: selStatuses, search,
+    from: new Date(dateRange.from.getFullYear(), dateRange.from.getMonth(), dateRange.from.getDate()),
+    until: new Date(dateRange.to.getFullYear(), dateRange.to.getMonth(), dateRange.to.getDate() + 1),
+  }
+  const queryKey = JSON.stringify([source.key, filters, page])
+  const result = useSourced(() => source.list({ ...filters, page, pageSize: PAGE_SIZE }), queryKey)
+  const total = result.data?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
   const currentPage = Math.min(page, totalPages)
-  const pageOrders = filtered.slice((currentPage-1)*PAGE_SIZE, currentPage*PAGE_SIZE)
-  const hasImportedOrders = orders.some(order => order.companyId === companyId && allAccountIds.includes(order.accountId))
+  // A newer sync may leave fewer pages than the one on screen.
+  useEffect(() => { if (result.data && page > totalPages) setPage(totalPages) }, [result.data, page, totalPages])
+  const pageOrders = result.data?.orders ?? []
+  const hasImportedOrders = (result.data?.imported ?? 0) > 0
+  const failed = loadError || !!result.error
+  const waiting = loading || (!result.data && result.loading)
+
+  async function exportOrders() {
+    setExporting(true); setExportError("")
+    try {
+      const names = new Map(accounts.map(account => [account.id, account.name]))
+      const blob = await source.exportCsv(filters, id => names.get(id) ?? "")
+      const today = new Date()
+      downloadBlob(blob, `pedidos-${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}.csv`)
+    } catch (error) { setExportError((error as Error).message) }
+    finally { setExporting(false) }
+  }
 
   return (
     <div className="page-body" style={{ padding:"24px 28px", display:"flex", flexDirection:"column", gap:16, position:"relative" }}>
-      {loadError && hasImportedOrders && <div className="app-alert app-alert--warning" role="status">Não foi possível atualizar os pedidos. Exibindo a última consulta disponível.{onRetry && <button style={btnSec} onClick={onRetry}>Tentar novamente</button>}</div>}
+      {failed && hasImportedOrders && <div className="app-alert app-alert--warning" role="status">Não foi possível atualizar os pedidos. Exibindo a última consulta disponível.{onRetry && <button style={btnSec} onClick={onRetry}>Tentar novamente</button>}</div>}
 
       <div style={{ background:"var(--sf)", border:"1px solid var(--bd)", borderRadius:12, padding:"14px 18px", display:"flex", alignItems:"center", gap:10, flexWrap:"wrap" }}>
         <div style={{ position:"relative", flexShrink:0 }}>
@@ -92,22 +107,25 @@ export default function OrdersPage({ companyId, accounts, orders, loading = fals
           <Icon name="search" style={{ position:"absolute", left:10, top:"50%", transform:"translateY(-50%)", pointerEvents:"none", color:"var(--t3)" }} />
         </div>
         <DateRangePicker value={dateRange} onChange={v => { filterUsed('date_range'); setDateRange(v); setPage(1) }} />
-        <MarketplaceDropdown selected={selMarkets} onToggle={toggleMarket} />
+        <MarketplaceDropdown selected={effectiveMarkets} onToggle={toggleMarket} available={availableMarkets.map(m => m.id)} />
         <AccountDropdown accounts={companyAccounts} selected={effectiveAccounts} onToggle={toggleAccount} />
         <StatusDropdown selected={selStatuses} onToggle={toggleStatus} />
         <div style={{ flex:1 }} />
         <button onClick={clearFilters} style={{ ...btnSec, fontSize:12, padding:"5px 12px" }}>Limpar</button>
+        <button onClick={exportOrders} disabled={exporting || total === 0} style={{ ...btnSec, fontSize:12, padding:"5px 12px", opacity:exporting || total === 0 ? 0.5 : 1 }}>{exporting ? "Exportando…" : "Exportar planilha"}</button>
       </div>
 
-      {filtered.length > 0 && (
+      {exportError && <div className="app-alert" role="alert">{exportError}</div>}
+
+      {total > 0 && (
         <div style={{ fontSize:12, color:"var(--t3)" }}>
-          <strong style={{ color:"var(--t2)" }}>{filtered.length.toLocaleString("pt-BR")}</strong> pedidos encontrados · página {currentPage} de {totalPages}
+          <strong style={{ color:"var(--t2)" }}>{total.toLocaleString("pt-BR")}</strong> pedidos encontrados · página {currentPage} de {totalPages}
         </div>
       )}
 
-      {loading ? <div role="status"><EmptyState icon="clock" title="Carregando pedidos" desc="Consultando os pedidos e as contas desta empresa." /></div>
-      : loadError && !hasImportedOrders ? <EmptyState icon="alert" title="Não foi possível carregar os pedidos" desc="Tente consultar os pedidos novamente." action={onRetry && <button onClick={onRetry} style={btnSec}>Tentar novamente</button>} />
-      : filtered.length === 0 ? (
+      {waiting ? <div role="status"><EmptyState icon="clock" title="Carregando pedidos" desc="Consultando os pedidos e as contas desta empresa." /></div>
+      : failed && !hasImportedOrders ? <EmptyState icon="alert" title="Não foi possível carregar os pedidos" desc="Tente consultar os pedidos novamente." action={onRetry && <button onClick={onRetry} style={btnSec}>Tentar novamente</button>} />
+      : total === 0 ? (
         <EmptyState icon="orders" title={hasImportedOrders || user.isDemoUser ? "Nenhum pedido encontrado" : "Nenhum pedido sincronizado"} desc={hasImportedOrders || user.isDemoUser ? "Ajuste os filtros ou a busca para encontrar pedidos." : "A primeira importação começa após conectar uma loja. Confira o andamento em Contas."} action={<button onClick={clearFilters} style={btnPri}>Limpar filtros</button>} />
       ) : (
         <div style={{ background:"var(--sf)", border:"1px solid var(--bd)", borderRadius:14, overflow:"auto" }}>

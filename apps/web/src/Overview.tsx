@@ -10,14 +10,15 @@ import {
   initialDateRange, MARKETPLACES, STATUS_CONFIG, marketplaceChartColor,
   getMonthsInRange,
   formatBRL, formatBRLFull, formatDateTime, formatPct, formatGrowth,
-  type Account, type Order, type MarketplaceId,
+  type Account, type MarketplaceId,
 } from "./data"
 import {
   DateRangePicker, MarketplaceDropdown, AccountDropdown,
   InfoTooltip, Card, SectionLabel, EmptyState, btnSec, btnPri,
 } from "./ui"
 import { useTheme } from "./theme"
-import { summarizeOrders, periodBounds, selectOrders, percentageChange } from './kpis'
+import { periodBounds, percentageChange, summarizeOrders } from './kpis'
+import { useSourced, type OrderSource } from './orders-source'
 
 const KPI_TIPS = {
   faturamento:  "Produtos após descontos + frete cobrado do comprador, em pedidos com pagamento confirmado. Preserva a venda original mesmo após cancelamento ou devolução. Antes de reembolsos, taxas e custos; não representa lucro.",
@@ -29,11 +30,12 @@ const KPI_TIPS = {
 }
 
 const STATUS_CHART_ORDER = ["delivered","shipped","paid","pending","cancelled","returned"] as const
+const EMPTY_SUMMARY = summarizeOrders([])
 
 interface OverviewProps {
   companyId: string
   accounts: Account[]
-  orders: Order[]
+  source: OrderSource
   onAccounts: () => void
   dataReady?: boolean
   accountsLoading?: boolean
@@ -41,7 +43,7 @@ interface OverviewProps {
 }
 
 
-export default function Overview({ companyId, accounts, orders, onAccounts, dataReady, accountsLoading = false, accountsError = false }: OverviewProps) {
+export default function Overview({ companyId, accounts, source, onAccounts, dataReady, accountsLoading = false, accountsError = false }: OverviewProps) {
   const { user } = useAuth()
   const defaults = useMemo(() => initialDateRange(user.isDemoUser), [user.isDemoUser])
   const { isDark } = useTheme()
@@ -72,17 +74,18 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
   }
 
   const bounds = periodBounds(dateRange.from, dateRange.to)
-  const selection = { companyId, accountIds: effectiveAccounts, marketplaces: effectiveMarkets }
-  const filtered = selectOrders(orders, { ...selection, from: bounds.start, until: bounds.end })
-  const previous = selectOrders(orders, { ...selection, from: bounds.previousStart, until: bounds.previousEnd })
-  const summary = summarizeOrders(filtered)
-  const prev = summarizeOrders(previous)
+  const selection = { accountIds: effectiveAccounts, marketplaces: effectiveMarkets }
+  const query = { ...selection, from: bounds.start, until: bounds.end, previousFrom: bounds.previousStart, previousUntil: bounds.previousEnd }
+  const result = useSourced(() => source.metrics(query), JSON.stringify([source.key, query]))
+  const metrics = result.data
+  const summary = metrics?.summary ?? EMPTY_SUMMARY
+  const prev = metrics?.previous ?? EMPTY_SUMMARY
   const loaded = dataReady ?? user.isDemoUser
   const selectedAccounts = companyAccounts.filter(account => effectiveAccounts.includes(account.id) && effectiveMarkets.includes(account.marketplace))
   const today = new Date(); today.setHours(0, 0, 0, 0)
   const covered = (from: Date, end: Date) => user.isDemoUser || (selectedAccounts.length > 0 && selectedAccounts.every(account => account.syncFrom && account.syncTo && account.syncFrom <= from && account.syncTo >= new Date(Math.min(end.getTime(), today.getTime()))))
   const coverageReady = covered(bounds.start, bounds.end)
-  const ready = loaded && coverageReady && summary.complete
+  const ready = loaded && coverageReady && !!metrics && summary.complete
   const money = (value: number | null) => ready && value !== null ? formatBRL(value) : '—'
   const comparisonReady = ready && prev.complete && covered(bounds.previousStart, bounds.previousEnd)
   function growth(cur: number | null, before: number | null): string | null {
@@ -95,41 +98,32 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
   const prevTo = new Date(bounds.previousEnd.getTime() - 1)
   const prevLabel = `${bounds.previousStart.toLocaleDateString('pt-BR')} – ${prevTo.toLocaleDateString('pt-BR')}`
 
-  const byMarket = useMemo(() =>
-    MARKETPLACES.map(m => {
-      const result = summarizeOrders(filtered.filter(o => o.marketplace === m.id))
-      const fat = result.gross ?? 0
-      const vendas = result.count ?? 0
-      const ticket = result.ticket
-      return { ...m, fat, vendas, ticket }
-    }).filter(m => effectiveMarkets.includes(m.id))
-  , [filtered, effectiveMarkets])
+  const byMarket = MARKETPLACES.filter(m => effectiveMarkets.includes(m.id)).map(m => {
+    const channel = metrics?.byMarketplace[m.id]
+    return { ...m, fat: channel?.gross ?? 0, vendas: channel?.count ?? 0, ticket: channel?.ticket ?? null }
+  })
 
   const donutData = byMarket.filter(m => m.fat > 0)
 
   const months   = useMemo(() => getMonthsInRange(dateRange.from, dateRange.to), [dateRange])
-  const lineData = useMemo(() =>
-    months.map(({ label, year, month }) => {
-      const row: Record<string, unknown> = { month: label }
-      for (const id of effectiveMarkets) {
-        row[id] = summarizeOrders(filtered.filter(o => o.marketplace === id && o.date.getFullYear() === year && o.date.getMonth() === month)).gross
-      }
-      return row
-    })
-  , [months, filtered, effectiveMarkets])
+  const lineData = months.map(({ label, year, month }) => {
+    const gross = metrics?.monthly.find(row => row.month === `${year}-${String(month + 1).padStart(2, '0')}`)?.gross
+    const row: Record<string, unknown> = { month: label }
+    // A month without orders has zero sales; a month with unknown values stays empty.
+    for (const id of effectiveMarkets) row[id] = gross ? gross[id] : 0
+    return row
+  })
 
-  const statusCountsSorted = useMemo(() =>
-    STATUS_CHART_ORDER.map(s => ({
-      name:  STATUS_CONFIG[s].label,
-      value: filtered.filter(o => o.status === s).length,
-      color: STATUS_CONFIG[s].dot,
-    }))
-  , [filtered])
+  const statusCountsSorted = STATUS_CHART_ORDER.map(s => ({
+    name:  STATUS_CONFIG[s].label,
+    value: metrics?.statuses[s] ?? 0,
+    color: STATUS_CONFIG[s].dot,
+  }))
 
   const problemAccounts = companyAccounts.filter(a => a.errorMsg || a.status === "error" || a.status === "reconnect_needed")
   const lastSync = companyAccounts.reduce<Date | null>((best, a) => a.lastSync && (!best || a.lastSync > best) ? a.lastSync : best, null)
 
-  const hasData = filtered.length > 0
+  const hasData = (metrics?.orders ?? 0) > 0
 
   const gridColor  = isDark ? "rgba(255,255,255,0.06)" : "#E8EBF2"
   const axisColor  = isDark ? "#9AA9C3" : "#59677D"
@@ -138,7 +132,7 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
   if (accountsLoading) return <div role="status" className="page-body"><EmptyState icon="clock" title="Carregando contas" desc="Consultando as integrações da empresa." /></div>
   if (accountsError) return <div className="page-body"><EmptyState icon="alert" title="Não foi possível consultar as contas" desc="Tente novamente para verificar as integrações desta empresa." /></div>
   const connected = companyAccounts.some(a => a.status === 'connected' || a.status === 'syncing')
-  const hasHistory = companyAccounts.some(a => a.lastSync !== null) || orders.some(o => o.companyId === companyId && allAccountIds.includes(o.accountId))
+  const hasHistory = companyAccounts.some(a => a.lastSync !== null) || (metrics?.imported ?? 0) > 0
   if (!connected && !hasHistory) return <div className="page-body"><EmptyState icon="plug" title={companyAccounts.some(a => a.status === 'error' || a.status === 'reconnect_needed') ? 'Revise suas integrações' : 'Sua visão geral começa aqui'} desc="Conecte uma conta de marketplace para acompanhar as vendas desta empresa." action={<button onClick={onAccounts} style={btnPri}>Conectar conta</button>} /></div>
   if (!loaded) return <div className="page-body"><EmptyState icon="clock" title={hasHistory ? 'Dados de vendas indisponíveis' : 'Aguardando primeira sincronização'} desc={hasHistory ? 'Os dados necessários aos indicadores ainda não estão disponíveis. Confira a situação das contas.' : 'Sua conta está conectada. A primeira importação será realizada automaticamente. Confira o andamento em Contas.'} action={<button onClick={onAccounts} style={btnSec}>Ver contas e integrações</button>} /></div>
 
@@ -167,14 +161,16 @@ export default function Overview({ companyId, accounts, orders, onAccounts, data
         <button onClick={clearFilters} style={{ ...btnSec, fontSize:12, padding:"5px 12px" }}>Limpar filtros</button>
       </div>
 
+      {result.error && <div className="app-alert" role="alert">Não foi possível calcular os indicadores. {result.error.message}</div>}
+      {!metrics && !result.error && <div role="status"><EmptyState icon="clock" title="Carregando indicadores" desc="Calculando as vendas do período selecionado." /></div>}
       {!coverageReady && <div className="app-alert app-alert--info" role="status">O período selecionado não está totalmente coberto pela sincronização das contas. Os indicadores ficam indisponíveis até consultar esse período.</div>}
-      {coverageReady && !summary.complete && <div className="app-alert app-alert--warning" role="status">Há pedidos com valores financeiros indisponíveis. Consulte os detalhes em Pedidos; os totais não serão estimados.</div>}
-      {!hasData && coverageReady && (
+      {metrics && coverageReady && !summary.complete && <div className="app-alert app-alert--warning" role="status">Há pedidos com valores financeiros indisponíveis. Consulte os detalhes em Pedidos; os totais não serão estimados.</div>}
+      {metrics && !hasData && coverageReady && (
         <>
           <EmptyState icon="search" title="Nenhuma venda neste período" desc="Os filtros selecionados não retornaram pedidos. Ajuste o período, os canais ou as contas." action={<button onClick={clearFilters} style={btnPri}>Limpar filtros</button>} />
         </>
       )}
-      {(hasData || !user.isDemoUser) &&
+      {metrics && (hasData || !user.isDemoUser) &&
         <>
           <div>
             <SectionLabel>Resultado por canal</SectionLabel>
